@@ -60,6 +60,7 @@ mod tests {
             pump: true,
             valve: true,
             heater: false,
+            relay_open: false,
         };
         run(&mut m, 8.0, act);
         let p = m.p;
@@ -77,6 +78,7 @@ mod tests {
             pump: true,
             valve: true,
             heater: false,
+            relay_open: false,
         };
         run(&mut m, 30.0, act);
         assert!(m.cup_g > 20.0 && m.cup_g < 90.0, "cup {}", m.cup_g);

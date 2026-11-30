@@ -1,0 +1,15 @@
+name "always-on: rocker off straight after steaming: residual element heat is not a false runaway"
+machine "../models/gaggia_classic_pro_e24_230v.toml"
+engine_arg "--always-on"
+duration 30min
+
+at 2s: power on
+when engine.state == ready for 20s as warm: steam on
+# Heater at full duty, element at its hottest: cut it right there.
+when engine.temp > 130 as hot: power off
+at hot+5s: steam off
+
+expect eventually engine.state == standby from hot by hot+1s
+expect always heater.power == 0 from hot+1s
+expect never engine.state == fault
+expect never engine.faults has temp_runaway

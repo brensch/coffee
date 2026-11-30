@@ -1,0 +1,19 @@
+name "always-on: idle timeout drops to standby; brew switch only wakes, never brews cold"
+machine "../models/gaggia_classic_pro_e24_230v.toml"
+engine_arg "--always-on"
+duration 90min
+
+# Woken by the brew switch from standby: heats, but no pump.
+when time > 60 as flip: brew on
+at flip+5s: brew off
+# Default auto-standby: 60 min after the last switch movement (flip+5s).
+when time > 3665 as timeout:
+
+expect always engine.state == standby from 2s until flip
+expect eventually engine.state == heating from flip by flip+1s
+expect never engine.state == brewing
+expect never pump.on == 1
+expect always engine.state != standby from flip+1s until timeout-5s
+expect eventually engine.state == standby from timeout-5s by timeout+5s
+expect always heater.power == 0 from timeout+10s
+expect never engine.state == fault

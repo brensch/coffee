@@ -38,6 +38,7 @@ pub struct EngineConfig {
     pub pressure_sensor: PressureSensorConfig,
     pub pump: PumpConfig,
     pub safety: SafetyConfig,
+    pub power: PowerConfig,
     /// Scale + drip latency compensation: stop when weight + rate * lag >= target.
     pub weight_lag_s: f32,
     /// Duty used for the hot-water function.
@@ -240,6 +241,39 @@ impl Default for SafetyConfig {
     }
 }
 
+/// How the controller is powered, and what the front power rocker means.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    /// `false` (stock wiring): the rocker cuts mains to everything, controller
+    /// included, so the engine starts heating as soon as it boots.
+    ///
+    /// `true` (always-on wiring): the controller is fed from mains *upstream* of
+    /// the rocker and the rocker is a logic input ([`coffee_io::input::POWER`]).
+    /// The engine boots into Standby (so a power cut at 3 am never starts an
+    /// unattended heat-up), turning the rocker on wakes it, turning it off puts
+    /// it back in Standby. The API can wake it too (`wake` / `standby`).
+    pub always_on: bool,
+    /// Always-on only: drop back to Standby after this long with nothing
+    /// happening (no shot, steam, flush, switch or API command). 0 = never.
+    pub auto_standby_min: f32,
+    /// Always-on only: in Standby the heater is off, so the boiler should only
+    /// cool. A rise of this much above the coolest reading since entering
+    /// Standby means the heater is being powered anyway (SSR failed shorted):
+    /// TEMP_RUNAWAY, which also opens the heater-enable relay.
+    pub standby_rise_c: f32,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self {
+            always_on: false,
+            auto_standby_min: 60.0,
+            standby_rise_c: 10.0,
+        }
+    }
+}
+
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -278,6 +312,7 @@ impl Default for EngineConfig {
             pressure_sensor: PressureSensorConfig::default(),
             pump: PumpConfig::default(),
             safety: SafetyConfig::default(),
+            power: PowerConfig::default(),
             weight_lag_s: 0.8,
             hot_water_pump_duty: 0.6,
             brew_boost_h_w_k: 45.0,

@@ -27,7 +27,7 @@ expect never engine.state == fault until warm+19s
 
 * Times: `250ms`, `12s`, `5min`, `label`, `label+3s`, `label-1s`.
 * Labels are set when a `when ... as label:` rule fires.
-* Actions: `brew|steam|water on|off`, `wand open|close`, `fresh puck`,
+* Actions: `brew|steam|water|power on|off`, `wand open|close`, `fresh puck`,
   `set path = value`, `ramp path to value over dur`, `mark "text"`, `end`.
 * Conditions: `signal OP value` with `< <= > >= == != has`, combined with
   `and`, `or`, `not`, parentheses. Words compare against enum signals
@@ -69,6 +69,8 @@ expect never engine.state == fault until warm+19s
   switch.brew                  bool
   switch.steam                 bool
   switch.water                 bool
+  switch.power                 bool
+  relay.closed                 bool
   scale.reading                g
   engine.state                 enum
   engine.faults                bitmask
@@ -89,6 +91,9 @@ expect never engine.state == fault until warm+19s
   switch.brew                  on|off
   switch.steam                 on|off
   switch.water                 on|off
+  switch.power                 on|off
+  relay.fitted                 on|off   (heater-enable relay wired; default on)
+  relay.fault                  ok|welded
   wand.open                    on|off
   portafilter.attached         on|off
   puck.present                 on|off
@@ -116,7 +121,7 @@ Every model parameter path (`coffee-emu signals` lists them) can be used with `m
 - `03_back_to_back.scn`: back-to-back shots 45 s apart hold temperature and yield
 - `10_fault_tc_open.scn`: thermocouple wire breaks while ready
 - `11_fault_tc_detached.scn`: probe falls out of its hole: heater-ineffective detection
-- `12_fault_ssr_stuck_on.scn`: SSR fails shorted: software flags runaway, hardware cutout holds
+- `12_fault_ssr_stuck_on.scn`: SSR fails shorted, no heater relay fitted: software flags runaway, hardware cutout holds
 - `13_fault_no_water.scn`: empty reservoir: pump runs dry, engine stops the shot
 - `14_fault_pressure_sensor.scn`: pressure transducer unplugged mid-shot
 - `15_pump_worn.scn`: worn pump (60% stroke volume) still reaches 9 bar
@@ -127,3 +132,10 @@ Every model parameter path (`coffee-emu signals` lists them) can be used with `m
 - `20_steam.scn`: steam mode builds saturation pressure, then brew-ready again
 - `21_scale_drops_out.scn`: scale disconnects mid-shot: profile max time ends the shot
 - `22_blind_basket.scn`: blind basket backflush: profile holds 9 bar, nothing reaches the cup
+- `23_ssr_stuck_relay.scn`: SSR fails shorted, heater relay fitted: runaway fault opens the relay
+- `30_always_on_standby.scn`: always-on: boots into standby (even with the rocker on), rocker wakes it, rocker off returns to standby
+- `31_always_on_auto_standby.scn`: always-on: idle timeout drops to standby; brew switch only wakes, never brews cold
+- `32_always_on_ssr_stuck_standby.scn`: always-on: SSR shorts and relay welds in standby: the cooling-trend check latches a fault
+- `33_always_on_standby_after_steam.scn`: always-on: rocker off straight after steaming is not a false runaway
+
+Always-on scenarios pass `engine_arg "--always-on"` to the engine.

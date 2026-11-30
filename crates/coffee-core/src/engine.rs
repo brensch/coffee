@@ -8,6 +8,12 @@ use crate::sensors::{self, PressureReading};
 use coffee_io::max31855::TcFault;
 use coffee_io::{ActuatorFrame, EngineState, EngineStatus, SensorFrame, fault, input};
 
+/// Always-on mode: switch edges during this long after boot are ignored.
+const BOOT_SETTLE_S: f64 = 2.0;
+/// Half-cycles the heater-enable relay gets to close (mechanical relays take
+/// ~10-15 ms) before the SSR may conduct, so the relay never makes the load.
+const RELAY_SETTLE_TICKS: u32 = 4;
+
 /// Water specific heat, J/(g K).
 const CP_WATER: f32 = 4.186;
 
@@ -17,6 +23,19 @@ const LATCHING: u16 = fault::OVER_TEMP
     | fault::TEMP_RUNAWAY
     | fault::HEATER_INEFFECTIVE
     | fault::TEMP_IMPLAUSIBLE
+    | fault::NO_WATER;
+
+/// Faults that open the heater-enable relay. Any fault already forces the
+/// heater *command* off; these are the ones where the heater itself may be the
+/// problem (or we can't see the temperature), so the second contact opens too.
+/// Mains-timing and pressure faults don't, so a missed zero crossing doesn't
+/// click the relay.
+const RELAY_FAULTS: u16 = fault::TC_OPEN
+    | fault::TC_SHORT
+    | fault::OVER_TEMP
+    | fault::TEMP_IMPLAUSIBLE
+    | fault::HEATER_INEFFECTIVE
+    | fault::TEMP_RUNAWAY
     | fault::NO_WATER;
 
 /// Requests from the UI / API (front-panel switches arrive in the sensor frame).
@@ -32,6 +51,11 @@ pub enum Command {
     SetSteamTemp(f32),
     SetConfig(EngineConfig),
     ClearFaults,
+    /// Leave Standby and heat (no-op if already awake).
+    Wake,
+    /// Stop heating: heater-enable relay open, heater/pump/valve off. Ends a
+    /// shot in progress.
+    Standby,
 }
 
 /// Why a brew ended.
@@ -141,11 +165,26 @@ pub struct Engine {
     // safety windows
     heater_window: Option<(f64, f32)>,
     runaway_since: Option<f64>,
+
+    // standby / always-on
+    /// The user wants heat (cleared by Standby). A fault doesn't clear it, so a
+    /// transient fault mid-warm-up resumes heating once it clears.
+    awake: bool,
+    pending_wake: bool,
+    pending_standby: bool,
+    /// Last time anything happened (for auto-standby).
+    last_activity_t: f64,
+    /// Coolest reading since entering Standby (stuck-SSR detection).
+    standby_min_c: Option<f32>,
+    boot_t: f64,
+    /// Consecutive ticks the heater-enable relay has been commanded closed.
+    relay_closed_ticks: u32,
     no_water_since: Option<f64>,
 }
 
 impl Engine {
     pub fn new(cfg: EngineConfig, profile: Profile) -> Self {
+        let awake = !cfg.power.always_on;
         Self {
             cfg,
             profile,
@@ -195,6 +234,13 @@ impl Engine {
             heater_window: None,
             runaway_since: None,
             no_water_since: None,
+            awake,
+            pending_wake: false,
+            pending_standby: false,
+            last_activity_t: 0.0,
+            standby_min_c: None,
+            boot_t: 0.0,
+            relay_closed_ticks: 0,
         }
     }
 
@@ -210,7 +256,14 @@ impl Engine {
 
     pub fn command(&mut self, cmd: Command) -> Result<(), &'static str> {
         match cmd {
-            Command::StartBrew => self.pending_start = true,
+            Command::StartBrew => {
+                if self.state == EngineState::Standby {
+                    return Err("machine is in standby: wake it first");
+                }
+                self.pending_start = true;
+            }
+            Command::Wake => self.pending_wake = true,
+            Command::Standby => self.pending_standby = true,
             Command::Flush(secs) => {
                 if !matches!(self.state, EngineState::Heating | EngineState::Ready) {
                     return Err("can only flush while idle");
@@ -243,6 +296,11 @@ impl Engine {
             Command::SetConfig(c) => {
                 if self.brew.is_some() {
                     return Err("cannot change config while brewing");
+                }
+                // Config applied at startup (before the first tick) decides
+                // whether we boot heating or into Standby.
+                if self.state == EngineState::Boot && self.first_tick {
+                    self.awake = !c.power.always_on;
                 }
                 self.cfg = c;
             }
@@ -336,6 +394,7 @@ impl Engine {
         };
         self.t = s.t_us as f64 * 1e-6;
 
+        let boot = self.first_tick;
         if !self.first_tick {
             let sc = &self.cfg.safety;
             let ok = (sc.min_half_period_us..=sc.max_half_period_us).contains(&s.half_period_us);
@@ -349,6 +408,15 @@ impl Engine {
         self.update_flow(p, dt);
 
         let inputs = s.inputs;
+        if boot {
+            self.boot_t = self.t;
+        }
+        if self.cfg.power.always_on && self.t - self.boot_t < BOOT_SETTLE_S {
+            // Switch positions at power-up are not commands: a rocker left on
+            // must not start heating when mains comes back after an outage.
+            // (Edges are ignored while inputs settle, then judged from there.)
+            self.prev_inputs = inputs;
+        }
         let rising = inputs & !self.prev_inputs;
         let falling = !inputs & self.prev_inputs;
         self.prev_inputs = inputs;
@@ -372,11 +440,26 @@ impl Engine {
             self.heater_duty = 0.0;
             self.pump_duty = 0.0;
         }
+        if self.state == EngineState::Standby {
+            self.heater_duty = 0.0;
+            self.pump_duty = 0.0;
+        }
         let valve = self.faults == 0
             && matches!(self.state, EngineState::Brewing)
             && self.brew.as_ref().is_some_and(|b| b.ended.is_none());
 
-        let heater = self.heater_sd.next(self.heater_duty);
+        // The heater-enable relay is a second, independent contact in series
+        // with the SSR: open whenever the heater has no business being on.
+        let heater_enable = self.faults & RELAY_FAULTS == 0
+            && !matches!(self.state, EngineState::Standby | EngineState::Boot);
+        self.relay_closed_ticks = if heater_enable {
+            self.relay_closed_ticks.saturating_add(1)
+        } else {
+            0
+        };
+        let heater = self.heater_sd.next(self.heater_duty)
+            && heater_enable
+            && self.relay_closed_ticks > RELAY_SETTLE_TICKS;
         // The pump may only *start* at the beginning of a mains cycle (even tick),
         // but may always be cut.
         if s.half_cycle.is_multiple_of(2) {
@@ -391,6 +474,7 @@ impl Engine {
             heater,
             pump,
             valve,
+            heater_enable,
             status: self.status(p),
         }
     }
@@ -517,6 +601,18 @@ impl Engine {
                 self.set_fault(fault::OVER_TEMP, true);
             }
 
+            // Standby: the heater is commanded off and its relay open, so the
+            // boiler can only cool. Sustained warming means it's powered anyway.
+            if self.state == EngineState::Standby {
+                let min = self.standby_min_c.map_or(temp, |m| m.min(temp));
+                self.standby_min_c = Some(min);
+                if temp - min > self.cfg.power.standby_rise_c {
+                    self.set_fault(fault::TEMP_RUNAWAY, true);
+                }
+            } else {
+                self.standby_min_c = None;
+            }
+
             // Heater ineffective: commanding lots of heat, no temperature rise.
             // Disabled while water is flowing (cold water legitimately absorbs it).
             let sp = self.setpoint();
@@ -631,6 +727,40 @@ impl Engine {
         let start_req = core::mem::take(&mut self.pending_start) || rising & input::BREW != 0;
         let stop_req = core::mem::take(&mut self.pending_stop);
 
+        // ---- standby / wake ----
+        let pw = &self.cfg.power;
+        let panel = input::BREW | input::STEAM | input::WATER;
+        let rocker_on = pw.always_on && rising & input::POWER != 0;
+        let rocker_off = pw.always_on && falling & input::POWER != 0;
+        let wake_req = core::mem::take(&mut self.pending_wake) || rocker_on;
+        let mut standby_req = core::mem::take(&mut self.pending_standby) || rocker_off;
+        // Steam doesn't count as activity: a steam switch forgotten on still
+        // times out (the timer runs from the last time a switch moved).
+        let busy = matches!(
+            self.state,
+            EngineState::Brewing | EngineState::BrewDone | EngineState::HotWater
+        );
+        if wake_req || start_req || busy || (rising | falling) & !input::SCALE_OK != 0 {
+            self.last_activity_t = self.t;
+        }
+        if pw.always_on
+            && pw.auto_standby_min > 0.0
+            && matches!(
+                self.state,
+                EngineState::Heating | EngineState::Ready | EngineState::Steam
+            )
+            && self.t - self.last_activity_t > pw.auto_standby_min as f64 * 60.0
+        {
+            standby_req = true;
+        }
+        if standby_req {
+            self.enter_standby();
+            return;
+        }
+        if wake_req {
+            self.awake = true;
+        }
+
         if self.faults != 0 {
             if self.brew.as_ref().is_some_and(|b| b.ended.is_none()) {
                 self.end_brew(BrewEnd::Fault);
@@ -642,8 +772,26 @@ impl Engine {
 
         match self.state {
             EngineState::Boot | EngineState::Fault => {
-                if self.temp_valid() {
+                if !self.awake {
+                    self.state = EngineState::Standby;
+                } else if self.temp_valid() {
                     self.state = EngineState::Heating;
+                    self.in_band_since = None;
+                }
+            }
+            EngineState::Standby => {
+                // Any front-panel switch flipped on also wakes the machine. The
+                // brew switch only wakes it (no cold shot: brewing needs an edge
+                // while awake); a steam switch left on goes on into steam mode.
+                if self.awake || rising & panel != 0 {
+                    self.awake = true;
+                    self.state = if self.temp_valid() {
+                        EngineState::Heating
+                    } else {
+                        EngineState::Boot
+                    };
+                    self.in_band_since = None;
+                    self.last_activity_t = self.t;
                 }
             }
             EngineState::Heating | EngineState::Ready => {
@@ -710,6 +858,23 @@ impl Engine {
                     self.in_band_since = None;
                 }
             }
+        }
+    }
+
+    fn enter_standby(&mut self) {
+        if self.brew.as_ref().is_some_and(|b| b.ended.is_none()) {
+            self.end_brew(BrewEnd::UserStop);
+        }
+        if self.brew.is_some() {
+            self.finish_brew_done();
+        }
+        self.awake = false;
+        self.in_band_since = None;
+        self.temp_pid.reset();
+        // A fault outranks standby (the state machine re-checks faults first
+        // every tick), so only change state when there is none.
+        if self.faults == 0 {
+            self.state = EngineState::Standby;
         }
     }
 
@@ -824,7 +989,10 @@ impl Engine {
 
     fn control(&mut self, p: f32, dt: f32) {
         // ---- temperature ----
-        if self.temp_valid() {
+        if self.state == EngineState::Standby {
+            self.heater_duty = 0.0;
+            self.temp_pid.reset();
+        } else if self.temp_valid() {
             let sp = self.body_setpoint();
             let flowing = matches!(self.state, EngineState::Brewing | EngineState::HotWater);
             let ff = if flowing {

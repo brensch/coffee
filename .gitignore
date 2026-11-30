@@ -12,3 +12,13 @@
 skidl_REPL.*
 controller.log
 hardware/controller/*.log
+
+# Datasheets are downloaded for local verification only (manufacturers' copyright); see hardware/datasheets/SOURCES.md
+hardware/datasheets/*.pdf
+# layout intermediates
+hardware/controller/build/*.dsn
+hardware/controller/build/*.ses
+hardware/controller/build/*-drc.json
+hardware/controller/build/drc.json
+hardware/controller/build/*-backups/
+hardware/controller/build/*.kicad_prl

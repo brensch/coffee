@@ -191,6 +191,7 @@ fn step_once(app: &LabShared, lab: &mut Lab) {
                 heater: a.heater,
                 pump: a.pump,
                 valve: a.valve,
+                relay_open: !a.heater_enable,
             }
         }
         Some(Err(e)) => {

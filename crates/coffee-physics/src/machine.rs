@@ -85,6 +85,9 @@ pub struct Actuators {
     pub heater: bool,
     pub pump: bool,
     pub valve: bool,
+    /// Heater-enable relay commanded open (the engine's `!heater_enable`).
+    /// Inverted so `Default` (and logs that predate the relay) mean "closed".
+    pub relay_open: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +97,8 @@ pub struct Faults {
     pub ssr: SsrMode,
     pub element_open: bool,
     pub pump_airlock: bool,
+    /// Heater-enable relay contacts welded shut.
+    pub relay_welded: bool,
     /// Probability per thermocouple read of an EMI spike.
     pub tc_spike_prob: f64,
 }
@@ -106,6 +111,7 @@ impl Default for Faults {
             ssr: SsrMode::Ok,
             element_open: false,
             pump_airlock: false,
+            relay_welded: false,
             tc_spike_prob: 0.0,
         }
     }
@@ -122,6 +128,10 @@ pub struct Machine {
     pub switch_brew: bool,
     pub switch_steam: bool,
     pub switch_water: bool,
+    /// Front power rocker as a logic input (always-on wiring).
+    pub switch_power: bool,
+    /// A heater-enable relay is wired in series with the SSR.
+    pub relay_fitted: bool,
     pub portafilter_attached: bool,
     pub puck_present: bool,
     pub puck_auto_fresh: bool,
@@ -188,6 +198,8 @@ impl Machine {
             switch_brew: false,
             switch_steam: false,
             switch_water: false,
+            switch_power: false,
+            relay_fitted: true,
             portafilter_attached: true,
             puck_present: true,
             puck_auto_fresh: true,
@@ -394,8 +406,12 @@ impl Machine {
         };
         let h = &self.cfg.heater;
         let r_el = h.rated_voltage_v * h.rated_voltage_v / h.power_w.max(1.0);
-        let heater_live =
-            ssr_on && !self.faults.element_open && !self.thermostat_open && !self.fuse_blown;
+        let relay_closed = !self.relay_fitted || !act.relay_open || self.faults.relay_welded;
+        let heater_live = ssr_on
+            && relay_closed
+            && !self.faults.element_open
+            && !self.thermostat_open
+            && !self.fuse_blown;
         let p_heat = if heater_live {
             self.cfg.mains.voltage_v * self.cfg.mains.voltage_v / r_el
         } else {
@@ -705,6 +721,9 @@ impl Machine {
         if self.switch_water {
             inputs |= input::WATER;
         }
+        if self.switch_power {
+            inputs |= input::POWER;
+        }
         if self.cfg.scale.connected {
             inputs |= input::SCALE_OK;
         }
@@ -752,6 +771,8 @@ impl Machine {
         ("switch.brew", "bool"),
         ("switch.steam", "bool"),
         ("switch.water", "bool"),
+        ("switch.power", "bool"),
+        ("relay.closed", "bool"),
         ("scale.reading", "g"),
     ];
 
@@ -796,6 +817,10 @@ impl Machine {
             "switch.brew" => b(self.switch_brew),
             "switch.steam" => b(self.switch_steam),
             "switch.water" => b(self.switch_water),
+            "switch.power" => b(self.switch_power),
+            "relay.closed" => {
+                b(!self.relay_fitted || !self.act.relay_open || self.faults.relay_welded)
+            }
             "scale.reading" => self.scale_mg as f64 / 1000.0,
             _ => return None,
         })
@@ -807,6 +832,9 @@ impl Machine {
         ("switch.brew", "on|off"),
         ("switch.steam", "on|off"),
         ("switch.water", "on|off"),
+        ("switch.power", "on|off"),
+        ("relay.fitted", "on|off"),
+        ("relay.fault", "ok|welded"),
         ("wand.open", "on|off"),
         ("portafilter.attached", "on|off"),
         ("puck.present", "on|off"),
@@ -830,6 +858,15 @@ impl Machine {
             "switch.brew" => self.switch_brew = on()?,
             "switch.steam" => self.switch_steam = on()?,
             "switch.water" => self.switch_water = on()?,
+            "switch.power" => self.switch_power = on()?,
+            "relay.fitted" => self.relay_fitted = on()?,
+            "relay.fault" => {
+                self.faults.relay_welded = match v.as_word().as_str() {
+                    "ok" | "none" => false,
+                    "welded" => true,
+                    w => bail!("unknown relay.fault `{w}`"),
+                }
+            }
             "wand.open" => self.wand_open = on()?,
             "portafilter.attached" => self.portafilter_attached = on()?,
             "puck.present" => self.puck_present = on()?,

@@ -82,6 +82,9 @@ pub struct Telemetry {
     pub valve: bool,
     pub brew_switch: bool,
     pub steam_switch: bool,
+    /// Front power rocker (always-on wiring only; false otherwise).
+    #[serde(default)]
+    pub power_switch: bool,
     pub profile: String,
 }
 
@@ -124,6 +127,7 @@ impl Telemetry {
             valve: a.valve,
             brew_switch: inputs & coffee_io::input::BREW != 0,
             steam_switch: inputs & coffee_io::input::STEAM != 0,
+            power_switch: inputs & coffee_io::input::POWER != 0,
             profile: profile.name.clone(),
         }
     }
@@ -144,6 +148,10 @@ pub enum Command {
     },
     StopBrew,
     ClearFaults,
+    /// Leave standby and heat up (no-op if already heating).
+    Wake,
+    /// Stop heating and idle (always-on wiring). Ends a shot in progress.
+    Standby,
     SetBrewTemp {
         c: f32,
     },

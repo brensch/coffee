@@ -32,6 +32,10 @@ pub mod input {
     pub const WATER: u8 = 1 << 2;
     /// A scale is connected and `scale_mg` is valid.
     pub const SCALE_OK: u8 = 1 << 3;
+    /// Front panel power rocker closed. Only meaningful in always-on mode
+    /// (`power.always_on`), where the controller is fed from mains upstream of
+    /// the rocker and the rocker is a logic input: on = wake, off = standby.
+    pub const POWER: u8 = 1 << 4;
 }
 
 /// One sample of the world, taken at a mains zero crossing.
@@ -64,6 +68,11 @@ pub struct ActuatorFrame {
     pub pump: bool,
     /// 3-way solenoid energised (boiler connected to group).
     pub valve: bool,
+    /// Heater-enable relay closed. This is a normally-open mechanical relay in
+    /// series with the heater SSR: the engine opens it in standby and on any
+    /// fault, so a failed-shorted SSR can actually be stopped (not just flagged)
+    /// on an always-on machine. `heater` is never true while this is false.
+    pub heater_enable: bool,
     /// Engine state for telemetry / UI / scenario assertions. Not used by hardware.
     pub status: EngineStatus,
 }
@@ -81,10 +90,13 @@ pub enum EngineState {
     Steam = 5,
     HotWater = 6,
     Fault = 7,
+    /// Always-on mode only: powered and monitoring, heater/pump/valve off.
+    /// Woken by the power rocker, a front-panel switch, or the API.
+    Standby = 8,
 }
 
 impl EngineState {
-    pub const ALL: [EngineState; 8] = [
+    pub const ALL: [EngineState; 9] = [
         EngineState::Boot,
         EngineState::Heating,
         EngineState::Ready,
@@ -93,6 +105,7 @@ impl EngineState {
         EngineState::Steam,
         EngineState::HotWater,
         EngineState::Fault,
+        EngineState::Standby,
     ];
 
     pub fn from_u8(v: u8) -> Self {
@@ -112,6 +125,7 @@ impl EngineState {
             EngineState::Steam => "steam",
             EngineState::HotWater => "hot_water",
             EngineState::Fault => "fault",
+            EngineState::Standby => "standby",
         }
     }
 

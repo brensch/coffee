@@ -1,0 +1,17 @@
+name "always-on: SSR shorts and relay welds while in standby: cooling-trend check latches a fault"
+machine "../models/gaggia_classic_pro_e24_230v.toml"
+engine_arg "--always-on"
+duration 40min
+
+at 2s: power on
+when engine.state == ready for 60s as warm: power off
+at warm+5min: set ssr.fault = stuck_on; mark "SSR shorted"
+at warm+10min: set relay.fault = welded; mark "relay welded too"
+
+# SSR alone shorted: the open relay holds the heater off, nothing to see.
+expect always heater.power == 0 from warm+2s until warm+10min
+expect never engine.state == fault until warm+10min
+# Double failure: standby sees the boiler warm up with the heater off.
+expect eventually engine.faults has temp_runaway from warm+10min by warm+11min
+expect always boiler.temp < 175
+expect never fuse.blown == 1

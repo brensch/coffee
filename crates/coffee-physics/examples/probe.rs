@@ -29,6 +29,7 @@ fn main() {
         pump: true,
         valve: true,
         heater: false,
+        relay_open: false,
     };
     for i in 0..3000 {
         m.sensor_frame();

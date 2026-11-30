@@ -1,0 +1,23 @@
+name "always-on: boots into standby, rocker wakes it, rocker off returns to standby"
+machine "../models/gaggia_classic_pro_e24_230v.toml"
+engine_arg "--always-on"
+duration 30min
+
+# Rocker already ON when mains arrives (e.g. after a power cut): must NOT heat.
+at 0s: power on
+at 3min: power off
+when time > 240 as rocker:
+at rocker: power on
+when engine.state == ready for 30s as warm: power off
+when engine.state == standby from warm as off:
+
+expect always engine.state == standby from 2s until rocker
+expect always heater.power == 0 until rocker
+expect always relay.closed == 0 from 2s until rocker
+expect eventually engine.state == heating from rocker by rocker+1s
+expect eventually engine.state == ready from rocker by rocker+10min
+expect eventually engine.state == standby from warm by warm+1s
+expect always heater.power == 0 from off+1s
+expect always relay.closed == 0 from off+1s
+expect always boiler.temp < 120
+expect never engine.state == fault

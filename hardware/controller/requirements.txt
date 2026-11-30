@@ -1,1 +1,4 @@
 skidl==3.0.0
+# layout.py also needs: KiCad 9 (its pcbnew Python module; use a venv with --system-site-packages),
+# Freerouting 2.5 (java -jar, FREEROUTING_JAR) and:
+kinet2pcb

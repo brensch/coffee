@@ -273,6 +273,7 @@ pub fn BrewPage() -> impl IntoView {
                                 <div class="stack">
                                     <button class="btn primary big-btn" on:click=move |_| api::command(Command::StartBrew { force: false }, "")>"Brew"</button>
                                     <FlushPrompt />
+                                    <button class="btn small ghost" on:click=move |_| api::command(Command::Standby, "Standby")>"Standby"</button>
                                 </div>
                             }.into_any(),
                             "heating" | "boot" => view! {
@@ -281,7 +282,12 @@ pub fn BrewPage() -> impl IntoView {
                                     <FlushPrompt />
                                     <button class="btn small ghost" title="Start a shot before the water is at temperature"
                                         on:click=move |_| api::command(Command::StartBrew { force: true }, "Brewing before ready")>"Brew anyway"</button>
+                                    <button class="btn small ghost" on:click=move |_| api::command(Command::Standby, "Standby")>"Standby"</button>
                                 </div>
+                            }.into_any(),
+                            "standby" => view! {
+                                <button class="btn primary big-btn" title="Heat up (same as turning the power rocker on)"
+                                    on:click=move |_| api::command(Command::Wake, "Heating up")>"Wake: heat up"</button>
                             }.into_any(),
                             "fault" => view! { <button class="btn big-btn" disabled>"Fault: see banner"</button> }.into_any(),
                             other => view! { <button class="btn big-btn" disabled>{other.replace('_', " ")}</button> }.into_any(),

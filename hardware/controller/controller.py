@@ -10,6 +10,7 @@ SELV (5 V / 3.3 V). Design notes and calculations: docs/CIRCUIT.md.
 
 Pin numbers come from the manufacturers' datasheets (ESP32-C6-WROOM-1 v1.4
 table 3-1, MAX31855, ADS1115, H11AA1, AP2112K, USBLC6-2SC6, AO3400A).
+Re-verify every pinout against the datasheet in KiCad before ordering.
 """
 
 import csv
@@ -77,7 +78,7 @@ CP = tmpl("CP", "C", "Capacitor_SMD:CP_Elec_6.3x7.7", [(1, "+", T.PASSIVE), (2, 
 LED = tmpl("LED", "D", "LED_SMD:LED_0603_1608Metric", [(1, "K", T.PASSIVE), (2, "A", T.PASSIVE)], "LED")
 SCHOTTKY = tmpl("SS14", "D", "Diode_SMD:D_SMA", [(1, "K", T.PASSIVE), (2, "A", T.PASSIVE)], "Schottky 1 A 40 V")
 TVS = tmpl("PESD5V0S1BA", "D", "Diode_SMD:D_SOD-323", [(1, "1", T.PASSIVE), (2, "2", T.PASSIVE)], "ESD/TVS 5 V bidirectional")
-FUSE = tmpl("Fuse", "F", "Fuse:Fuse_1206_3216Metric", [(1, "1", T.PASSIVE), (2, "2", T.PASSIVE)], "Fuse")
+FUSE = tmpl("Fuse", "F", "Fuse:Fuse_Littelfuse_372_D8.50mm", [(1, "1", T.PASSIVE), (2, "2", T.PASSIVE)], "Fuse")
 BUTTON = tmpl("SW_Push", "SW", "Button_Switch_SMD:SW_SPST_TL3342", [(1, "1", T.PASSIVE), (2, "2", T.PASSIVE)], "Tactile switch")
 
 
@@ -86,15 +87,16 @@ def conn(n, name, fp):
 
 
 TB2_MAINS = conn(2, "Screw_Terminal_01x02_5.08", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal")
-TB2 = conn(2, "Screw_Terminal_01x02_3.81", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
-TB3 = conn(3, "Screw_Terminal_01x03_3.81", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-3-2.54_1x03_P2.54mm_Horizontal")
+TB2 = conn(2, "Screw_Terminal_01x02_2.54", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
+TB3 = conn(3, "Screw_Terminal_01x03_2.54", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-3-2.54_1x03_P2.54mm_Horizontal")
 JST3 = conn(3, "JST_PH_3", "Connector_JST:JST_PH_B3B-PH-K_1x03_P2.00mm_Vertical")
+TB4 = conn(4, "Screw_Terminal_01x04_2.54", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-4-2.54_1x04_P2.54mm_Horizontal")
 HDR4 = conn(4, "PinHeader_1x04", "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical")
 
-AMS1117 = tmpl(
-    "AMS1117-3.3", "U", "Package_TO_SOT_SMD:SOT-223-3_TabPin2",
-    [(1, "GND", T.PWRIN), (2, "VOUT", T.PWROUT), (3, "VIN", T.PWRIN)],
-    "LDO 3.3 V 1 A (SOT-223 for heat: ~0.15 W average, 0.5 W at Wi-Fi peaks)",
+AP2112K = tmpl(
+    "AP2112K-3.3", "U", "Package_TO_SOT_SMD:SOT-23-5",
+    [(1, "VIN", T.PWRIN), (2, "GND", T.PWRIN), (3, "EN", T.INPUT), (4, "NC", T.NOCONNECT), (5, "VOUT", T.PWROUT)],
+    "LDO 3.3 V 600 mA, 250 mV dropout, stable with ceramic caps",
 )
 
 _esp_pins = [
@@ -107,7 +109,10 @@ _esp_pins = [
     (24, "RXD0", T.BIDIR), (25, "TXD0", T.BIDIR), (26, "IO3", T.BIDIR), (27, "IO2", T.BIDIR),
     (28, "GND", T.PWRIN), (29, "EPAD", T.PWRIN),
 ]
-ESP32C6 = tmpl("ESP32-C6-WROOM-1", "U", "RF_Module:ESP32-C6-WROOM-1", _esp_pins, "Wi-Fi 6 / BLE 5 module")
+# The official KiCad library has no ESP32-C6-WROOM-1 footprint (only the
+# C6-MINI-1): coffee.pretty/ESP32-C6-WROOM-1 is built from the land pattern in
+# the ESP32-C6-WROOM-1 datasheet v1.4, Figure 11-1 (hardware/datasheets/).
+ESP32C6 = tmpl("ESP32-C6-WROOM-1", "U", "coffee:ESP32-C6-WROOM-1", _esp_pins, "Wi-Fi 6 / BLE 5 module")
 
 MAX31855 = tmpl(
     "MAX31855K", "U", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
@@ -123,7 +128,7 @@ ADS1115 = tmpl(
     "16-bit 4-ch ADC, I2C",
 )
 H11AA1 = tmpl(
-    "H11AA1", "U", "Package_DIP:SMDIP-6_W9.53mm",
+    "H11AA1", "U", "coffee:H11AA1_SMT_LeadBend",
     [(1, "AC1", T.PASSIVE), (2, "AC2", T.PASSIVE), (3, "NC", T.NOCONNECT),
      (4, "E", T.PASSIVE), (5, "C", T.OPENCOLL), (6, "B", T.NOCONNECT)],
     "AC-input optocoupler (zero cross)",
@@ -173,8 +178,13 @@ c_bulk["-"] += gnd
 c_5v = part(C, "C2", "10uF 10V", footprint=FP_C_BIG)
 c_5v[1, 2] += v5, gnd
 
-u_ldo = part(AMS1117, "U1", "AMS1117-3.3", mpn="AMS1117-3.3", notes="Give the tab a copper pour: it is the heatsink")
+# AP2112K, not AMS1117: the 1117's ~1.1 V dropout leaves no margin on USB
+# (4.75 V - 0.45 V Schottky) and it can oscillate with ceramic output caps.
+u_ldo = part(AP2112K, "U1", "AP2112K-3.3", mpn="AP2112K-3.3TRG1",
+             notes="~0.15 W average: give pin 2 (GND) a copper pour for heat")
 u_ldo["VIN"] += v5
+u_ldo["EN"] += v5
+u_ldo["NC"] += NC
 u_ldo["GND"] += gnd
 u_ldo["VOUT"] += v3
 for ref, val in (("C3", "10uF"), ("C4", "22uF 6.3V")):
@@ -183,7 +193,9 @@ for ref, val in (("C3", "10uF"), ("C4", "22uF 6.3V")):
     c[2] += gnd
 
 # ================================================================ MCU
-u_mcu = part(ESP32C6, "U2", "ESP32-C6-WROOM-1-N8", mpn="ESP32-C6-WROOM-1-N8")
+u_mcu = part(ESP32C6, "U2", "ESP32-C6-WROOM-1U-N8", mpn="ESP32-C6-WROOM-1U-N8",
+             notes="1U = U.FL connector for an external 2.4 GHz antenna: the board sits inside the machine's "
+                   "stainless-steel case. Same land pattern as WROOM-1 (datasheet v1.4 fig. 11-1/11-2)")
 u_mcu["GND"] += gnd  # pins 1, 28
 u_mcu["EPAD"] += gnd
 u_mcu["3V3"] += v3
@@ -204,9 +216,19 @@ boot = Net("IO9_BOOT")
 u_mcu["IO9"] += boot
 sw_boot[1, 2] += boot, gnd
 
+# GPIO8 is a strapping pin: it must read high for the BOOT button (GPIO9 low)
+# to enter serial download mode. Don't leave it floating.
+r_io8 = part(R, "R39", "10k", notes="GPIO8 strap pull-up (download mode needs it high)")
+r_io8[1, 2] += v3, Net("IO8_STRAP")
+u_mcu["IO8"] += r_io8[2].net
+# GPIO15 (JTAG-source strap) has no internal pull and per the WROOM-1
+# datasheet §4.4 must not be left high-impedance. With the default eFuse it's
+# ignored (JTAG = USB Serial/JTAG), but give it a defined level anyway.
+r_io15 = part(R, "R40", "10k", notes="GPIO15 strap: defined level (datasheet: must not float)")
+r_io15[1, 2] += v3, Net("IO15_STRAP")
+u_mcu["IO15"] += r_io15[2].net
 # Unused module pins: explicit no-connects.
-for p in ("IO8", "IO11", "IO15", "NC"):
-    u_mcu[p] += NC  # left open; IO15 floating = JTAG over USB (default)
+u_mcu["NC"] += NC
 dbg = part(HDR4, "J13", "UART debug", notes="1=3V3 2=TXD0 3=RXD0 4=GND")
 dbg[1, 2, 3, 4] += v3, Net("TXD0"), Net("RXD0"), gnd
 u_mcu["TXD0"] += dbg[2].net
@@ -239,9 +261,10 @@ u_mcu["IO13"] += dp
 
 # ================================================================ zero cross (ISOLATED SECTION)
 mains_l, mains_n = Net("MAINS_L"), Net("MAINS_N")
-j_ac = part(TB2_MAINS, "J1", "Mains sense", notes="L/N for zero-cross ONLY (≈4 mA). Behind ≥6.4 mm isolation slot. 1=L 2=N")
-j_ac[1, 2] += mains_l, mains_n
-f_zc = part(FUSE, "F1", "100mA slow", mpn="generic 1206 100 mA slow-blow, 250 VAC", notes="MAINS")
+j_ac = part(TB2_MAINS, "J1", "Mains sense", notes="L/N for zero-cross ONLY (≈4 mA). Behind ≥6.4 mm isolation slot. 1=N 2=L")
+j_ac[1, 2] += mains_n, mains_l  # pin order chosen so the mains tracks don't cross (layout.py)
+f_zc = part(FUSE, "F1", "100mA T 250VAC", mpn="Littelfuse 37201000411 (TR5 372 series, 100 mA time-lag, 250 V, 5.08 mm pitch)",
+             notes="MAINS. Littelfuse 372 datasheet: 100 mA 250 V time-lag, pin pitch 5.08 mm (= footprint). Check stock when ordering")
 zc_a, zc_b = Net("ZC_A"), Net("ZC_B")
 f_zc[1, 2] += mains_l, Net("ZC_F")
 r_zc_val = "47k 1W" if MAINS_V >= 200 else "22k 1W"
@@ -249,9 +272,11 @@ r_zc1 = part(R, "R4", r_zc_val, footprint=FP_R_MAINS, notes="MAINS: 2512, workin
 r_zc2 = part(R, "R5", r_zc_val, footprint=FP_R_MAINS, notes="MAINS")
 r_zc1[1, 2] += f_zc[2].net, zc_a
 r_zc2[1, 2] += mains_n, zc_b
-u_zc = part(H11AA1, "U5", "H11AA1", mpn="onsemi H11AA1SR2M (SMD wide)", notes="Isolation barrier: pins 1-2 mains, 4-6 SELV")
-u_zc["AC1"] += zc_a
-u_zc["AC2"] += zc_b
+u_zc = part(H11AA1, "U5", "H11AA1", mpn="onsemi H11AA1SR2M (SMD gull-wing, 0.3in)", notes="Isolation barrier: pins 1-2 mains, 4-6 SELV")
+# AC input is bidirectional (antiparallel LEDs): pin 1 takes the N side, pin 2
+# the L side, so the two mains tracks don't cross in the layout.
+u_zc["AC1"] += zc_b
+u_zc["AC2"] += zc_a
 u_zc["NC"] += NC
 u_zc["B"] += NC
 zc = Net("ZC")
@@ -261,7 +286,7 @@ r_zcpu = part(R, "R6", "47k", notes="Pull-up: output HIGH for ~0.9 ms centred on
 r_zcpu[1, 2] += v3, zc
 c_zc = part(C, "C8", "100pF", notes="Edge clean-up")
 c_zc[1, 2] += zc, gnd
-u_mcu["IO4"] += zc  # firmware ZC input (MTMS strap: affects SDIO edge only)
+u_mcu["IO4"] += zc  # firmware ZC input, NO internal pull (R6 is the pull-up). MTMS strap: affects SDIO edge only
 u_mcu["IO4"].func = T.INPUT
 
 # ================================================================ thermocouple
@@ -352,20 +377,38 @@ c_sp[1, 2] += ain3, gnd
 u_adc["AIN3"] += ain3
 
 # ================================================================ SSR drivers (heater, pump, valve)
-for i, (name, gpio, jref) in enumerate((("HEATER", "IO5", "J8"), ("PUMP", "IO18", "J9"), ("VALVE", "IO19", "J10"))):
+# HTR_EN drives the coil of a normally-open mechanical relay (off-board, mains
+# side) in series with the heater SSR. Firmware opens it in standby and on any
+# fault, so a failed-shorted SSR can be stopped on an always-on machine.
+DRIVERS = (
+    ("HEATER", "IO5", "J8", "Q1", "R17", "R20", "R23", "D4", None),
+    ("PUMP", "IO18", "J9", "Q2", "R18", "R21", "R24", "D5", None),
+    ("VALVE", "IO19", "J10", "Q3", "R19", "R22", "R25", "D6", None),
+    ("HTR_EN", "IO11", "J14", "Q4", "R36", "R37", "R38", "D12", "D11"),
+)
+for name, gpio, jref, qref, rgref, rpdref, rlref, ledref, flyref in DRIVERS:
     gate, drain, sig = Net(f"{name}_G"), Net(f"{name}_SSR-"), Net(f"{name}_CMD")
-    j = part(TB2, jref, f"{name.title()} SSR", notes="1=+5V (SSR input +) 2=SSR input − (switched low)")
+    if flyref:
+        j = part(TB2, jref, "Heater-enable relay", notes="1=+5V (coil +) 2=coil − (switched low). 5 V coil ≤200 mA")
+    else:
+        j = part(TB2, jref, f"{name.title()} SSR", notes="1=+5V (SSR input +) 2=SSR input − (switched low)")
     j[1, 2] += v5, drain
-    q = part(AO3400A, f"Q{i+1}", "AO3400A", mpn="AO3400A")
+    q = part(AO3400A, qref, "AO3400A", mpn="AO3400A")
     q["D"] += drain
     q["S"] += gnd
     q["G"] += gate
-    rg = part(R, f"R{17+i}", "100", notes="Gate series")
+    rg = part(R, rgref, "100", notes="Gate series")
     rg[1, 2] += sig, gate
-    rpd = part(R, f"R{20+i}", "100k", notes="Gate pull-down: OFF while the ESP32 boots/resets")
+    # 4.7k, not 100k: stiff enough to beat any weak internal pull-up (~45k)
+    # during reset/boot (100k would leave ~2.3 V on the gate: above Vth).
+    rpd = part(R, rpdref, "4.7k", notes="Gate pull-down: OFF while the ESP32 boots/resets/flashes")
     rpd[1, 2] += gate, gnd
-    led = part(LED, f"D{4+i}", f"{name.lower()} green", notes="ON when the SSR is driven")
-    rl = part(R, f"R{23+i}", "1k")
+    if flyref:
+        dfly = part(SCHOTTKY, flyref, "SS14", mpn="SS14", notes="Relay coil flyback: K to +5V, A to coil −")
+        dfly["K"] += v5
+        dfly["A"] += drain
+    led = part(LED, ledref, f"{name.lower()} green", notes="ON when the output is driven")
+    rl = part(R, rlref, "1k")
     led_a = Net(f"{name}_LED")
     rl[1, 2] += v5, led_a
     led["A"] += led_a
@@ -373,20 +416,25 @@ for i, (name, gpio, jref) in enumerate((("HEATER", "IO5", "J8"), ("PUMP", "IO18"
     u_mcu[gpio] += sig
 
 # ================================================================ front-panel switches (dry contacts)
-j_sw = part(TB3, "J11", "Switches", notes="1=BREW 2=STEAM 3=GND. Switches rewired as dry contacts (low voltage)")
-for i, (name, gpio) in enumerate((("BREW", "IO20"), ("STEAM", "IO21"))):
+j_sw = part(TB4, "J11", "Switches", notes="1=BREW 2=STEAM 3=POWER 4=GND. All three rewired as dry contacts (no mains on the switch bodies)")
+SWITCHES = (
+    ("BREW", "IO20", "R26", "R28", "C16", "D7"),
+    ("STEAM", "IO21", "R27", "R29", "C17", "D8"),
+    ("POWER", "IO1", "R34", "R35", "C20", "D10"),
+)
+for i, (name, gpio, rpuref, rsref, cfref, dref) in enumerate(SWITCHES):
     wire, pin = Net(f"SW_{name}"), Net(f"SW_{name}_IN")
     j_sw[i + 1] += wire
-    rpu = part(R, f"R{26+i}", "10k", notes="Pull-up (switch to GND = on)")
+    rpu = part(R, rpuref, "10k", notes="Pull-up (switch to GND = on)")
     rpu[1, 2] += v3, wire
-    rs = part(R, f"R{28+i}", "1k", notes="Series: limits ESD current into the GPIO")
+    rs = part(R, rsref, "1k", notes="Series: limits ESD current into the GPIO")
     rs[1, 2] += wire, pin
-    cf = part(C, f"C{16+i}", "100nF", notes="RC 0.1 ms: debounce/EMI on long leads near mains")
+    cf = part(C, cfref, "100nF", notes="RC 0.1 ms: debounce/EMI on long leads near mains")
     cf[1, 2] += pin, gnd
-    d = part(TVS, f"D{7+i}", "PESD5V0S1BA", mpn="PESD5V0S1BA")
+    d = part(TVS, dref, "PESD5V0S1BA", mpn="PESD5V0S1BA")
     d[1, 2] += wire, gnd
     u_mcu[gpio] += pin
-j_sw[3] += gnd
+j_sw[4] += gnd
 
 # ================================================================ heater current transformer (optional)
 ct_mid, ct_sig = Net("CT_MID"), Net("CT_ADC")
@@ -404,7 +452,10 @@ r_ct[1, 2] += j_ct[1].net, ct_sig
 c_ct = part(C, "C19", "1nF", populate="opt")
 c_ct[1, 2] += ct_sig, gnd
 u_mcu["IO0"] += ct_sig  # ADC1_CH0: confirms the heater actually draws current (SSR stuck on/off, open element)
-u_mcu["IO1"] += NC  # ADC1_CH1 spare (e.g. a pump CT)
+
+# ================================================================ spare I2C (display, scale bridge)
+j_i2c = part(HDR4, "J15", "I2C expansion", notes="1=3V3 2=SDA 3=SCL 4=GND (shares the ADS1115 bus, 4.7k pull-ups on board)")
+j_i2c[1, 2, 3, 4] += v3, sda, scl, gnd
 
 # ================================================================ status LED
 st = Net("STATUS_LED")
@@ -428,21 +479,25 @@ def design_checks():
                 errors.append(f"ISOLATION: mains net {net.name} touches {pin.part.ref}.{pin.num}")
     # 2. Firmware pin map (firmware/esp32/src/main.rs) lands on the right signals.
     fw = {"IO4": "ZC", "IO5": "HEATER_CMD", "IO18": "PUMP_CMD", "IO19": "VALVE_CMD", "IO20": "SW_BREW_IN",
-          "IO21": "SW_STEAM_IN", "IO6": "TC_SCK", "IO2": "TC_SO", "IO7": "TC_CS", "IO22": "SDA", "IO23": "SCL",
+          "IO21": "SW_STEAM_IN", "IO1": "SW_POWER_IN", "IO11": "HTR_EN_CMD", "IO6": "TC_SCK", "IO2": "TC_SO", "IO7": "TC_CS", "IO22": "SDA", "IO23": "SCL",
           "IO12": "USB_D-", "IO13": "USB_D+"}
     for pin, want in fw.items():
         got = u_mcu[pin].net.name if u_mcu[pin].net else None
         if got != want:
             errors.append(f"PINMAP: {pin} is on {got}, firmware expects {want}")
-    # 3. Every SSR output is pulled off at boot.
-    for name in ("HEATER", "PUMP", "VALVE"):
+    # 3. Every load driver is pulled firmly off at boot.
+    for name in ("HEATER", "PUMP", "VALVE", "HTR_EN"):
         g = [n for n in default_circuit_nets() if n.name == f"{name}_G"][0]
-        if not any(p.part.value == "100k" for p in g.pins):
-            errors.append(f"BOOT-SAFE: {name} gate has no pull-down")
+        if not any(p.part.value == "4.7k" and gnd in [q.net for q in p.part.pins] for p in g.pins):
+            errors.append(f"BOOT-SAFE: {name} gate has no 4.7k pull-down to GND")
+    # 4. The relay coil has a flyback diode.
+    d = [n for n in default_circuit_nets() if n.name == "HTR_EN_SSR-"][0]
+    if not any(p.part.ref == "D11" for p in d.pins):
+        errors.append("FLYBACK: heater-enable relay coil has no flyback diode")
     if errors:
         print("\n".join(errors))
         sys.exit(1)
-    print("design checks: isolation OK, firmware pin map OK, SSR gates pulled down")
+    print("design checks: isolation OK, firmware pin map OK, gates pulled down, relay flyback OK")
 
 
 def default_circuit_nets():

@@ -14,18 +14,29 @@
 //! real chip runs the real engine against the emulated machine. Machine outputs
 //! are held off.
 //!
-//! Pin map (ESP32-C6-DevKitC-1, avoiding strapping/USB/flash pins):
+//! Pin map (ESP32-C6; the S3 map is in `main`). Outputs drive AO3400 low-side
+//! MOSFETs (gate pulled down on the board), so every load is OFF while the chip
+//! is in reset, booting, flashing or halted.
 //!
-//! | Signal                    | GPIO | Notes                                  |
-//! |---------------------------|------|----------------------------------------|
-//! | Zero-cross in             | 4    | dimmer module Z-C output, pulse/crossing|
-//! | Heater SSR                | 5    | zero-cross SSR input, active high      |
-//! | Pump triac gate           | 18   | dimmer PWM input, active high          |
-//! | 3-way solenoid            | 19   | SSR/relay input, active high           |
-//! | Brew switch in            | 20   | to GND through optocoupler, pull-up    |
-//! | Steam switch in           | 21   | to GND through optocoupler, pull-up    |
-//! | MAX31855 SCK / MISO / CS  | 6 / 2 / 7 |                                   |
-//! | ADS1115 SDA / SCL         | 22 / 23 | address 0x48, AIN0 = pressure       |
+//! | Signal                    | C6 GPIO | Notes                                  |
+//! |---------------------------|---------|----------------------------------------|
+//! | Zero-cross in             | 4       | opto output, EXTERNAL pull-up (board R6); high pulse at each crossing |
+//! | Heater SSR                | 5       | MOSFET -> zero-cross SSR input, active high |
+//! | Pump SSR                  | 18      | MOSFET -> zero-cross SSR input, active high |
+//! | 3-way solenoid SSR        | 19      | MOSFET -> zero-cross SSR input, active high |
+//! | Heater-enable relay       | 11      | MOSFET -> relay coil (series with heater SSR) |
+//! | Brew switch in            | 20      | dry contact to GND, pull-up            |
+//! | Steam switch in           | 21      | dry contact to GND, pull-up            |
+//! | Power rocker in           | 1       | dry contact to GND, pull-up (always-on wiring) |
+//! | MAX31855 SCK / MISO / CS  | 6 / 2 / 7 |                                      |
+//! | ADS1115 SDA / SCL         | 22 / 23 | address 0x48, AIN0 = pressure          |
+//!
+//! Safety nets in this shell (the engine has its own):
+//! - RTC watchdog (1 s): a hung or panicked loop resets the chip, and reset
+//!   leaves every output pin floating, i.e. OFF via the gate pull-downs.
+//! - Zero-cross timeout: no mains crossings for 50 ms => all outputs off.
+//! - The USB log never blocks: with no host attached (the normal case inside
+//!   the machine) bytes that don't fit the FIFO are dropped.
 
 #![no_std]
 #![cfg_attr(feature = "bridge", allow(dead_code, unused_imports))]
@@ -42,9 +53,10 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
+use esp_hal::rtc_cntl::{Rtc, RwdtStage};
 use esp_hal::spi::Mode;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
-use esp_hal::time::{Instant, Rate};
+use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -60,6 +72,17 @@ const ZC_TIMEOUT_US: u64 = 50_000;
 /// zero-cross SSRs (which can only turn on near 0 V) switch exactly at it.
 /// Calibrate against the zero-cross module's pulse offset with a scope.
 const OUTPUT_LEAD_US: u64 = 1_500;
+/// The controller is wired upstream of the power rocker, which is a logic
+/// input (docs/HARDWARE.md, "Always-on wiring"). Boots into Standby. Set to
+/// `false` only if the rocker still cuts power to the controller.
+const ALWAYS_ON: bool = true;
+/// Reset the chip if the main loop stops for this long.
+const WATCHDOG_MS: u64 = 1_000;
+/// Platform string reported by the API.
+#[cfg(feature = "esp32c6")]
+const PLATFORM: &str = "esp32c6";
+#[cfg(feature = "esp32s3")]
+const PLATFORM: &str = "esp32s3";
 
 fn now_us() -> u64 {
     Instant::now().duration_since_epoch().as_micros()
@@ -75,18 +98,55 @@ fn main() -> ! {
     // Pin map per chip. Same signals, different GPIO numbers: the S3's USB lives
     // on GPIO19/20, and its strapping pins are 0, 3, 45, 46 (all avoided).
     #[cfg(feature = "esp32c6")]
-    let (zc_pin, heater_pin, pump_pin, valve_pin, brew_pin, steam_pin, sck_pin, miso_pin, cs_pin, sda_pin, scl_pin) =
-        (p.GPIO4, p.GPIO5, p.GPIO18, p.GPIO19, p.GPIO20, p.GPIO21, p.GPIO6, p.GPIO2, p.GPIO7, p.GPIO22, p.GPIO23);
+    let (
+        zc_pin,
+        heater_pin,
+        pump_pin,
+        valve_pin,
+        brew_pin,
+        steam_pin,
+        sck_pin,
+        miso_pin,
+        cs_pin,
+        sda_pin,
+        scl_pin,
+    ) = (
+        p.GPIO4, p.GPIO5, p.GPIO18, p.GPIO19, p.GPIO20, p.GPIO21, p.GPIO6, p.GPIO2, p.GPIO7,
+        p.GPIO22, p.GPIO23,
+    );
+    #[cfg(feature = "esp32c6")]
+    let (power_pin, relay_pin) = (p.GPIO1, p.GPIO11);
     #[cfg(feature = "esp32s3")]
-    let (zc_pin, heater_pin, pump_pin, valve_pin, brew_pin, steam_pin, sck_pin, miso_pin, cs_pin, sda_pin, scl_pin) =
-        (p.GPIO4, p.GPIO5, p.GPIO6, p.GPIO7, p.GPIO15, p.GPIO16, p.GPIO12, p.GPIO13, p.GPIO10, p.GPIO8, p.GPIO9);
+    let (
+        zc_pin,
+        heater_pin,
+        pump_pin,
+        valve_pin,
+        brew_pin,
+        steam_pin,
+        sck_pin,
+        miso_pin,
+        cs_pin,
+        sda_pin,
+        scl_pin,
+    ) = (
+        p.GPIO4, p.GPIO5, p.GPIO6, p.GPIO7, p.GPIO15, p.GPIO16, p.GPIO12, p.GPIO13, p.GPIO10,
+        p.GPIO8, p.GPIO9,
+    );
+    #[cfg(feature = "esp32s3")]
+    let (power_pin, relay_pin) = (p.GPIO17, p.GPIO18);
 
     let mut heater = Output::new(heater_pin, Level::Low, OutputConfig::default());
     let mut pump = Output::new(pump_pin, Level::Low, OutputConfig::default());
     let mut valve = Output::new(valve_pin, Level::Low, OutputConfig::default());
-    let zc = Input::new(zc_pin, InputConfig::default().with_pull(Pull::Down));
+    let mut relay = Output::new(relay_pin, Level::Low, OutputConfig::default());
+    // No internal pull: the detector has its own pull-up (board R6, 47k). An
+    // internal pull-down here would form a divider and hold the line below
+    // the logic-high threshold.
+    let zc = Input::new(zc_pin, InputConfig::default().with_pull(Pull::None));
     let brew_sw = Input::new(brew_pin, InputConfig::default().with_pull(Pull::Up));
     let steam_sw = Input::new(steam_pin, InputConfig::default().with_pull(Pull::Up));
+    let power_sw = Input::new(power_pin, InputConfig::default().with_pull(Pull::Up));
 
     let mut tc_cs = Output::new(cs_pin, Level::High, OutputConfig::default());
     let mut spi = Spi::new(
@@ -114,7 +174,7 @@ fn main() -> ! {
             info: Info {
                 name: "coffee".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
-                platform: "esp32c6".into(),
+                platform: PLATFORM.into(),
                 emulated: cfg!(feature = "bridge"),
                 lab_url: None,
             },
@@ -124,6 +184,11 @@ fn main() -> ! {
             history_hz: 5.0,
         },
     );
+    if ALWAYS_ON && !cfg!(feature = "bridge") {
+        let mut cfg = node.engine.cfg.clone();
+        cfg.power.always_on = true;
+        let _ = node.set_config(cfg);
+    }
     let _ = writeln!(
         Usb(&mut usb),
         "# coffee firmware {} ads1115={}",
@@ -133,18 +198,26 @@ fn main() -> ! {
 
     #[cfg(feature = "bridge")]
     {
-        let _ = (&zc, &brew_sw, &steam_sw, &mut tc_cs, &mut spi, &mut i2c);
+        let _ = (
+            &zc, &brew_sw, &steam_sw, &power_sw, &mut tc_cs, &mut spi, &mut i2c,
+        );
         heater.set_low();
         pump.set_low();
         valve.set_low();
+        relay.set_low();
         bridge::run(&mut usb, &mut node);
     }
 
     #[cfg(not(feature = "bridge"))]
     {
+        let mut rtc = Rtc::new(p.RTC_TIMER);
+        rtc.rwdt
+            .set_timeout(RwdtStage::Stage0, Duration::from_millis(WATCHDOG_MS));
+        rtc.rwdt.enable();
+
         let mut log = LogWriter::new(100);
         // Outputs decided at crossing k, applied just before crossing k+1.
-        let mut pending: Option<(u64, bool, bool, bool)> = None;
+        let mut pending: Option<(u64, bool, bool, bool, bool)> = None;
         let mut half_cycle: u32 = 0;
         let mut last_zc = now_us();
         let mut zc_prev = zc.is_high();
@@ -153,6 +226,7 @@ fn main() -> ! {
         let mut pressure_adc: i16 = 0;
 
         loop {
+            rtc.rwdt.feed();
             let t = now_us();
 
             // Mains watchdog: no zero crossings => everything off.
@@ -160,15 +234,23 @@ fn main() -> ! {
                 heater.set_low();
                 pump.set_low();
                 valve.set_low();
+                relay.set_low();
             }
 
-            if let Some((at, h, p, v)) = pending
-                && t >= at {
-                    heater.set_level(h.into());
-                    pump.set_level(p.into());
-                    valve.set_level(v.into());
-                    pending = None;
-                }
+            if let Some((at, h, p, v, r)) = pending
+                && t >= at
+            {
+                heater.set_level(h.into());
+                pump.set_level(p.into());
+                valve.set_level(v.into());
+                // Applied with the SSR command, just before the crossing:
+                // when both drop, the SSR stops conducting at that crossing,
+                // ahead of the relay's ~5 ms release, so the relay opens
+                // with no current (unless the SSR has failed shorted, which
+                // is what the relay is for).
+                relay.set_level(r.into());
+                pending = None;
+            }
 
             // Rising edge on the zero-cross detector = start of a half-cycle.
             let level = zc.is_high();
@@ -200,6 +282,9 @@ fn main() -> ! {
             if steam_sw.is_low() {
                 inputs |= input::STEAM;
             }
+            if power_sw.is_low() {
+                inputs |= input::POWER;
+            }
 
             let s = SensorFrame {
                 half_cycle,
@@ -214,7 +299,7 @@ fn main() -> ! {
             // No Wi-Fi yet: events have nowhere to go, so drop them.
             let _ = node.drain_events();
             let apply_at = t + (half_period as u64).saturating_sub(OUTPUT_LEAD_US);
-            pending = Some((apply_at, a.heater, a.pump, a.valve));
+            pending = Some((apply_at, a.heater, a.pump, a.valve, a.heater_enable));
             half_cycle = half_cycle.wrapping_add(1);
 
             log.push(
@@ -227,16 +312,29 @@ fn main() -> ! {
             );
             let chunk = log.take();
             if !chunk.is_empty() {
-                let _ = usb.write(&chunk);
+                write_nonblocking(&mut usb, &chunk);
             }
         }
     }
 }
 
+/// Best-effort USB write. `UsbSerialJtag::write` spins until a host drains the
+/// FIFO, which never happens with no host attached. Here a full FIFO drops the
+/// rest of the chunk; the `.clog` reader resynchronises on the next chunk.
+fn write_nonblocking(usb: &mut UsbSerialJtag<'_, esp_hal::Blocking>, data: &[u8]) {
+    for &b in data {
+        if usb.write_byte_nb(b).is_err() {
+            break;
+        }
+    }
+    let _ = usb.flush_tx_nb();
+}
+
 struct Usb<'a, 'd>(&'a mut UsbSerialJtag<'d, esp_hal::Blocking>);
 impl core::fmt::Write for Usb<'_, '_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        self.0.write(s.as_bytes()).map_err(|_| core::fmt::Error)
+        write_nonblocking(self.0, s.as_bytes());
+        Ok(())
     }
 }
 

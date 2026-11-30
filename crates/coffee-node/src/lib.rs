@@ -362,6 +362,7 @@ impl<S: Storage> Node<S> {
                             t.heat_soak * 100.0
                         ),
                         S::Fault => String::from("machine is in a fault state"),
+                        S::Standby => String::from("machine is in standby: wake it first"),
                         other => format!("machine is busy ({})", other.name()),
                     };
                     return Err(why);
@@ -370,6 +371,8 @@ impl<S: Storage> Node<S> {
             }
             Command::StopBrew => self.engine.command(EngCmd::StopBrew),
             Command::ClearFaults => self.engine.command(EngCmd::ClearFaults),
+            Command::Wake => self.engine.command(EngCmd::Wake),
+            Command::Standby => self.engine.command(EngCmd::Standby),
             Command::SetBrewTemp { c } => self.engine.command(EngCmd::SetBrewTemp(c)),
             Command::SetSteamTemp { c } => self.engine.command(EngCmd::SetSteamTemp(c)),
             Command::SelectProfile { name } => {

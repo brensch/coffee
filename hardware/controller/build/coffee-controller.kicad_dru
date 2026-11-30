@@ -1,0 +1,12 @@
+(version 1)
+# Mains (zero-cross input) to any other copper: >= 6.4 mm (docs/CIRCUIT.md). U5's
+# unconnected pin 3 sits on the mains side of the barrier by design.
+(rule "mains isolation"
+  (condition "A.NetClass == 'MAINS' && B.NetClass != 'MAINS' && !(B.memberOfFootprint('U5') && B.Pad_Number == '3')")
+  (constraint clearance (min 6.4mm)))
+# ADS1115 MSOP-10: 0.5 mm pitch, 0.15 mm pad gaps by footprint design.
+(rule "fine pitch U4"
+  (condition "A.memberOfFootprint('U4') && B.memberOfFootprint('U4')")
+  (constraint clearance (min 0.15mm)))
+(rule "thermal spokes"
+  (constraint min_resolved_spokes 1))

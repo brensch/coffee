@@ -1,6 +1,9 @@
-name "SSR fails shorted: software flags runaway, hardware cutout holds"
+name "SSR fails shorted, no heater relay fitted: software flags runaway, hardware cutout holds"
 machine "../models/gaggia_classic_pro_e24_230v.toml"
 duration 20min
+
+# Worst case: the optional heater-enable relay is not fitted (see 23_*).
+at 0s: set relay.fitted = off
 
 when engine.state == ready for 20s as warm: set ssr.fault = stuck_on
 

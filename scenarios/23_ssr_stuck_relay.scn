@@ -1,0 +1,15 @@
+name "SSR fails shorted, heater relay fitted: runaway fault opens the relay"
+machine "../models/gaggia_classic_pro_e24_230v.toml"
+duration 20min
+
+when engine.state == ready for 20s as warm: set ssr.fault = stuck_on
+when engine.faults has temp_runaway or engine.faults has over_temp as tripped:
+
+expect eventually engine.faults has temp_runaway or engine.faults has over_temp from warm by warm+120s
+# The relay is a second contact in series with the SSR, so the engine can
+# actually stop the heat: the bimetal cutout never has to act.
+expect always relay.closed == 0 from tripped+1s
+expect always heater.power == 0 from tripped+1s
+expect always boiler.temp < 140
+expect never thermostat.open == 1
+expect never fuse.blown == 1

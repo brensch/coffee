@@ -2,7 +2,7 @@
   (version "D")
   (design
     (source "controller.py")
-    (date "11/02/2026 01:26 AM")
+    (date "11/17/2026 02:05 AM")
     (tool "SKiDL (3.0.0)")
     (sheet
       (number 1)
@@ -13,7 +13,7 @@
         (company)
         (rev)
         (date)
-        (source "../../controller.py")
+        (source "controller.py")
         (comment
           (number "1")
           (value ""))
@@ -57,7 +57,7 @@
         (field
           (name "SKiDL Tag") "C1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "CP"))
@@ -80,7 +80,7 @@
         (field
           (name "SKiDL Tag") "C10")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -103,7 +103,7 @@
         (field
           (name "SKiDL Tag") "C11")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -126,7 +126,7 @@
         (field
           (name "SKiDL Tag") "C12")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -149,7 +149,7 @@
         (field
           (name "SKiDL Tag") "C13")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -172,7 +172,7 @@
         (field
           (name "SKiDL Tag") "C14")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -195,7 +195,7 @@
         (field
           (name "SKiDL Tag") "C15")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -218,7 +218,7 @@
         (field
           (name "SKiDL Tag") "C16")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -241,7 +241,7 @@
         (field
           (name "SKiDL Tag") "C17")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -264,7 +264,7 @@
         (field
           (name "SKiDL Tag") "C18")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -287,7 +287,7 @@
         (field
           (name "SKiDL Tag") "C19")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -310,7 +310,7 @@
         (field
           (name "SKiDL Tag") "C2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -318,6 +318,29 @@
         (names "/")
         (tstamps "/"))
       (tstamps "507fddd0-e494-5270-a7e4-2511aa140519"))
+    (comp
+      (ref "C20")
+      (value "100nF")
+      (description "Capacitor")
+      (footprint "Capacitor_SMD:C_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Capacitor")
+        (field
+          (name "Footprint") "Capacitor_SMD:C_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "C20")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "C"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "de69f183-3e24-5ca0-bc14-716aaad4df38"))
     (comp
       (ref "C3")
       (value "10uF")
@@ -333,7 +356,7 @@
         (field
           (name "SKiDL Tag") "C3")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -356,7 +379,7 @@
         (field
           (name "SKiDL Tag") "C4")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -379,7 +402,7 @@
         (field
           (name "SKiDL Tag") "C5")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -402,7 +425,7 @@
         (field
           (name "SKiDL Tag") "C6")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -425,7 +448,7 @@
         (field
           (name "SKiDL Tag") "C7")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -448,7 +471,7 @@
         (field
           (name "SKiDL Tag") "C8")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -471,7 +494,7 @@
         (field
           (name "SKiDL Tag") "C9")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "C"))
@@ -494,7 +517,7 @@
         (field
           (name "SKiDL Tag") "D1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "SS14"))
@@ -502,6 +525,75 @@
         (names "/")
         (tstamps "/"))
       (tstamps "730dc923-5f42-5190-a58b-2dbed3a5d5b0"))
+    (comp
+      (ref "D10")
+      (value "PESD5V0S1BA")
+      (description "ESD/TVS 5 V bidirectional")
+      (footprint "Diode_SMD:D_SOD-323")
+      (fields
+        (field
+          (name "Description") "ESD/TVS 5 V bidirectional")
+        (field
+          (name "Footprint") "Diode_SMD:D_SOD-323")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "D10")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "PESD5V0S1BA"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "a5d6aaca-0c1e-5c1a-a6f5-4ed8fdedb877"))
+    (comp
+      (ref "D11")
+      (value "SS14")
+      (description "Schottky 1 A 40 V")
+      (footprint "Diode_SMD:D_SMA")
+      (fields
+        (field
+          (name "Description") "Schottky 1 A 40 V")
+        (field
+          (name "Footprint") "Diode_SMD:D_SMA")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "D11")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "SS14"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "3ee2671a-a66a-5319-b9d3-511508159b3d"))
+    (comp
+      (ref "D12")
+      (value "htr_en green")
+      (description "LED")
+      (footprint "LED_SMD:LED_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "LED")
+        (field
+          (name "Footprint") "LED_SMD:LED_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "D12")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "LED"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "e310289a-ea3a-553d-ba82-ed4fc4870b06"))
     (comp
       (ref "D2")
       (value "SS14")
@@ -517,7 +609,7 @@
         (field
           (name "SKiDL Tag") "D2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "SS14"))
@@ -540,7 +632,7 @@
         (field
           (name "SKiDL Tag") "D3")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "PESD5V0S1BA"))
@@ -563,7 +655,7 @@
         (field
           (name "SKiDL Tag") "D4")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "LED"))
@@ -586,7 +678,7 @@
         (field
           (name "SKiDL Tag") "D5")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "LED"))
@@ -609,7 +701,7 @@
         (field
           (name "SKiDL Tag") "D6")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "LED"))
@@ -632,7 +724,7 @@
         (field
           (name "SKiDL Tag") "D7")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "PESD5V0S1BA"))
@@ -655,7 +747,7 @@
         (field
           (name "SKiDL Tag") "D8")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "PESD5V0S1BA"))
@@ -678,7 +770,7 @@
         (field
           (name "SKiDL Tag") "D9")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "LED"))
@@ -688,20 +780,20 @@
       (tstamps "181fe9e3-f81b-577a-9310-97d1057a1413"))
     (comp
       (ref "F1")
-      (value "100mA slow")
+      (value "100mA T 250VAC")
       (description "Fuse")
-      (footprint "Fuse:Fuse_1206_3216Metric")
+      (footprint "Fuse:Fuse_Littelfuse_372_D8.50mm")
       (fields
         (field
           (name "Description") "Fuse")
         (field
-          (name "Footprint") "Fuse:Fuse_1206_3216Metric")
+          (name "Footprint") "Fuse:Fuse_Littelfuse_372_D8.50mm")
         (field
           (name "Datasheet"))
         (field
           (name "SKiDL Tag") "F1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "Fuse"))
@@ -724,7 +816,7 @@
         (field
           (name "SKiDL Tag") "J1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "Screw_Terminal_01x02_5.08"))
@@ -735,11 +827,11 @@
     (comp
       (ref "J10")
       (value "Valve SSR")
-      (description "Screw_Terminal_01x02_3.81")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -747,10 +839,10 @@
         (field
           (name "SKiDL Tag") "J10")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -758,22 +850,22 @@
     (comp
       (ref "J11")
       (value "Switches")
-      (description "Screw_Terminal_01x03_3.81")
-      (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-3-2.54_1x03_P2.54mm_Horizontal")
+      (description "Screw_Terminal_01x04_2.54")
+      (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-4-2.54_1x04_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x03_3.81")
+          (name "Description") "Screw_Terminal_01x04_2.54")
         (field
-          (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-3-2.54_1x03_P2.54mm_Horizontal")
+          (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-4-2.54_1x04_P2.54mm_Horizontal")
         (field
           (name "Datasheet"))
         (field
           (name "SKiDL Tag") "J11")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x03_3.81"))
+        (part "Screw_Terminal_01x04_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -781,11 +873,11 @@
     (comp
       (ref "J12")
       (value "Heater CT (opt)")
-      (description "Screw_Terminal_01x02_3.81")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -793,10 +885,10 @@
         (field
           (name "SKiDL Tag") "J12")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -816,7 +908,7 @@
         (field
           (name "SKiDL Tag") "J13")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "PinHeader_1x04"))
@@ -825,13 +917,59 @@
         (tstamps "/"))
       (tstamps "afb21e22-34c3-5ac9-8f43-986fd3e13711"))
     (comp
-      (ref "J2")
-      (value "5V in")
-      (description "Screw_Terminal_01x02_3.81")
+      (ref "J14")
+      (value "Heater-enable relay")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
+        (field
+          (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "J14")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "Screw_Terminal_01x02_2.54"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "715e1326-c355-5927-a838-42a9ddaf1c31"))
+    (comp
+      (ref "J15")
+      (value "I2C expansion")
+      (description "PinHeader_1x04")
+      (footprint "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical")
+      (fields
+        (field
+          (name "Description") "PinHeader_1x04")
+        (field
+          (name "Footprint") "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "J15")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "PinHeader_1x04"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "c696e197-08ba-5e86-ad8c-c4837b8e8574"))
+    (comp
+      (ref "J2")
+      (value "5V in")
+      (description "Screw_Terminal_01x02_2.54")
+      (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
+      (fields
+        (field
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -839,10 +977,10 @@
         (field
           (name "SKiDL Tag") "J2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -862,7 +1000,7 @@
         (field
           (name "SKiDL Tag") "J3")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "USB_C_Receptacle_USB2.0"))
@@ -873,11 +1011,11 @@
     (comp
       (ref "J4")
       (value "Thermocouple K")
-      (description "Screw_Terminal_01x02_3.81")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -885,10 +1023,10 @@
         (field
           (name "SKiDL Tag") "J4")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -908,7 +1046,7 @@
         (field
           (name "SKiDL Tag") "J5")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "JST_PH_3"))
@@ -919,11 +1057,11 @@
     (comp
       (ref "J6")
       (value "Group NTC (opt)")
-      (description "Screw_Terminal_01x02_3.81")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -931,10 +1069,10 @@
         (field
           (name "SKiDL Tag") "J6")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -942,11 +1080,11 @@
     (comp
       (ref "J7")
       (value "Spare analog")
-      (description "Screw_Terminal_01x03_3.81")
+      (description "Screw_Terminal_01x03_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-3-2.54_1x03_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x03_3.81")
+          (name "Description") "Screw_Terminal_01x03_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-3-2.54_1x03_P2.54mm_Horizontal")
         (field
@@ -954,10 +1092,10 @@
         (field
           (name "SKiDL Tag") "J7")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x03_3.81"))
+        (part "Screw_Terminal_01x03_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -965,11 +1103,11 @@
     (comp
       (ref "J8")
       (value "Heater SSR")
-      (description "Screw_Terminal_01x02_3.81")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -977,10 +1115,10 @@
         (field
           (name "SKiDL Tag") "J8")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -988,11 +1126,11 @@
     (comp
       (ref "J9")
       (value "Pump SSR")
-      (description "Screw_Terminal_01x02_3.81")
+      (description "Screw_Terminal_01x02_2.54")
       (footprint "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
       (fields
         (field
-          (name "Description") "Screw_Terminal_01x02_3.81")
+          (name "Description") "Screw_Terminal_01x02_2.54")
         (field
           (name "Footprint") "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal")
         (field
@@ -1000,10 +1138,10 @@
         (field
           (name "SKiDL Tag") "J9")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "Screw_Terminal_01x02_3.81"))
+        (part "Screw_Terminal_01x02_2.54"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -1023,7 +1161,7 @@
         (field
           (name "SKiDL Tag") "Q1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "AO3400A"))
@@ -1046,7 +1184,7 @@
         (field
           (name "SKiDL Tag") "Q2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "AO3400A"))
@@ -1069,7 +1207,7 @@
         (field
           (name "SKiDL Tag") "Q3")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "AO3400A"))
@@ -1077,6 +1215,29 @@
         (names "/")
         (tstamps "/"))
       (tstamps "fc2a17e0-9b04-5028-8d2e-9de8184e1c9f"))
+    (comp
+      (ref "Q4")
+      (value "AO3400A")
+      (description "N-MOSFET 30 V logic-level")
+      (footprint "Package_TO_SOT_SMD:SOT-23")
+      (fields
+        (field
+          (name "Description") "N-MOSFET 30 V logic-level")
+        (field
+          (name "Footprint") "Package_TO_SOT_SMD:SOT-23")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "Q4")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "AO3400A"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "cc4e8343-4c03-5917-9689-4aee76b32c2b"))
     (comp
       (ref "R1")
       (value "10k")
@@ -1092,7 +1253,7 @@
         (field
           (name "SKiDL Tag") "R1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1115,7 +1276,7 @@
         (field
           (name "SKiDL Tag") "R10")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1138,7 +1299,7 @@
         (field
           (name "SKiDL Tag") "R11")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1161,7 +1322,7 @@
         (field
           (name "SKiDL Tag") "R12")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1184,7 +1345,7 @@
         (field
           (name "SKiDL Tag") "R13")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1207,7 +1368,7 @@
         (field
           (name "SKiDL Tag") "R14")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1230,7 +1391,7 @@
         (field
           (name "SKiDL Tag") "R15")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1253,7 +1414,7 @@
         (field
           (name "SKiDL Tag") "R16")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1276,7 +1437,7 @@
         (field
           (name "SKiDL Tag") "R17")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1299,7 +1460,7 @@
         (field
           (name "SKiDL Tag") "R18")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1322,7 +1483,7 @@
         (field
           (name "SKiDL Tag") "R19")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1345,7 +1506,7 @@
         (field
           (name "SKiDL Tag") "R2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1355,7 +1516,7 @@
       (tstamps "91c587b0-c855-58aa-84a9-2ba4ce88549e"))
     (comp
       (ref "R20")
-      (value "100k")
+      (value "4.7k")
       (description "Resistor")
       (footprint "Resistor_SMD:R_0603_1608Metric")
       (fields
@@ -1368,7 +1529,7 @@
         (field
           (name "SKiDL Tag") "R20")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1378,7 +1539,7 @@
       (tstamps "6d059f79-f7fb-532a-98db-972feb6a8e76"))
     (comp
       (ref "R21")
-      (value "100k")
+      (value "4.7k")
       (description "Resistor")
       (footprint "Resistor_SMD:R_0603_1608Metric")
       (fields
@@ -1391,7 +1552,7 @@
         (field
           (name "SKiDL Tag") "R21")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1401,7 +1562,7 @@
       (tstamps "c1d03f1d-6f40-597c-ab3d-c264934f0117"))
     (comp
       (ref "R22")
-      (value "100k")
+      (value "4.7k")
       (description "Resistor")
       (footprint "Resistor_SMD:R_0603_1608Metric")
       (fields
@@ -1414,7 +1575,7 @@
         (field
           (name "SKiDL Tag") "R22")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1437,7 +1598,7 @@
         (field
           (name "SKiDL Tag") "R23")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1460,7 +1621,7 @@
         (field
           (name "SKiDL Tag") "R24")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1483,7 +1644,7 @@
         (field
           (name "SKiDL Tag") "R25")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1506,7 +1667,7 @@
         (field
           (name "SKiDL Tag") "R26")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1529,7 +1690,7 @@
         (field
           (name "SKiDL Tag") "R27")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1552,7 +1713,7 @@
         (field
           (name "SKiDL Tag") "R28")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1575,7 +1736,7 @@
         (field
           (name "SKiDL Tag") "R29")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1598,7 +1759,7 @@
         (field
           (name "SKiDL Tag") "R3")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1621,7 +1782,7 @@
         (field
           (name "SKiDL Tag") "R30")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1644,7 +1805,7 @@
         (field
           (name "SKiDL Tag") "R31")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1667,7 +1828,7 @@
         (field
           (name "SKiDL Tag") "R32")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1690,7 +1851,7 @@
         (field
           (name "SKiDL Tag") "R33")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1698,6 +1859,144 @@
         (names "/")
         (tstamps "/"))
       (tstamps "19f11603-7b26-5e94-8b85-b12459e3b930"))
+    (comp
+      (ref "R34")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R34")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "dd53b138-82c8-526a-9975-c748cd9d6290"))
+    (comp
+      (ref "R35")
+      (value "1k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R35")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "c18b3153-aa22-515a-8b39-79a9493340a7"))
+    (comp
+      (ref "R36")
+      (value "100")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R36")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "87cf79d8-165a-5e0a-99b1-dc37c80f4ff2"))
+    (comp
+      (ref "R37")
+      (value "4.7k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R37")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "92df088b-f6e6-5813-b0bc-b368d50d4392"))
+    (comp
+      (ref "R38")
+      (value "1k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R38")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "c1ee90a8-14ab-5f9c-a674-53f5cc8bac55"))
+    (comp
+      (ref "R39")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R39")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "05ba47c2-b500-57b8-adeb-d243301192fa"))
     (comp
       (ref "R4")
       (value "47k 1W")
@@ -1713,7 +2012,7 @@
         (field
           (name "SKiDL Tag") "R4")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1721,6 +2020,29 @@
         (names "/")
         (tstamps "/"))
       (tstamps "a3a00a8b-c8d1-582e-9de2-300987de8d24"))
+    (comp
+      (ref "R40")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R40")
+        (field
+          (name "SKiDL Line") "controller.py:62"))
+      (libsource
+        (lib "NO_LIB")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (tstamps "41c31ee5-198b-5a8d-ad90-051eccd89ff2"))
     (comp
       (ref "R5")
       (value "47k 1W")
@@ -1736,7 +2058,7 @@
         (field
           (name "SKiDL Tag") "R5")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1759,7 +2081,7 @@
         (field
           (name "SKiDL Tag") "R6")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1782,7 +2104,7 @@
         (field
           (name "SKiDL Tag") "R7")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1805,7 +2127,7 @@
         (field
           (name "SKiDL Tag") "R8")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1828,7 +2150,7 @@
         (field
           (name "SKiDL Tag") "R9")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "R"))
@@ -1851,7 +2173,7 @@
         (field
           (name "SKiDL Tag") "SW1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "SW_Push"))
@@ -1874,7 +2196,7 @@
         (field
           (name "SKiDL Tag") "SW2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "SW_Push"))
@@ -1884,43 +2206,43 @@
       (tstamps "7c5f82e1-e6ee-534e-8457-a60c4c3a8cf6"))
     (comp
       (ref "U1")
-      (value "AMS1117-3.3")
-      (description "LDO 3.3 V 1 A (SOT-223 for heat: ~0.15 W average, 0.5 W at Wi-Fi peaks)")
-      (footprint "Package_TO_SOT_SMD:SOT-223-3_TabPin2")
+      (value "AP2112K-3.3")
+      (description "LDO 3.3 V 600 mA, 250 mV dropout, stable with ceramic caps")
+      (footprint "Package_TO_SOT_SMD:SOT-23-5")
       (fields
         (field
-          (name "Description") "LDO 3.3 V 1 A (SOT-223 for heat: ~0.15 W average, 0.5 W at Wi-Fi peaks)")
+          (name "Description") "LDO 3.3 V 600 mA, 250 mV dropout, stable with ceramic caps")
         (field
-          (name "Footprint") "Package_TO_SOT_SMD:SOT-223-3_TabPin2")
+          (name "Footprint") "Package_TO_SOT_SMD:SOT-23-5")
         (field
           (name "Datasheet"))
         (field
           (name "SKiDL Tag") "U1")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
-        (part "AMS1117-3.3"))
+        (part "AP2112K-3.3"))
       (sheetpath
         (names "/")
         (tstamps "/"))
       (tstamps "f8fce87b-acde-5341-b554-4e93a034d648"))
     (comp
       (ref "U2")
-      (value "ESP32-C6-WROOM-1-N8")
+      (value "ESP32-C6-WROOM-1U-N8")
       (description "Wi-Fi 6 / BLE 5 module")
-      (footprint "RF_Module:ESP32-C6-WROOM-1")
+      (footprint "coffee:ESP32-C6-WROOM-1")
       (fields
         (field
           (name "Description") "Wi-Fi 6 / BLE 5 module")
         (field
-          (name "Footprint") "RF_Module:ESP32-C6-WROOM-1")
+          (name "Footprint") "coffee:ESP32-C6-WROOM-1")
         (field
           (name "Datasheet"))
         (field
           (name "SKiDL Tag") "U2")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "ESP32-C6-WROOM-1"))
@@ -1943,7 +2265,7 @@
         (field
           (name "SKiDL Tag") "U3")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "MAX31855K"))
@@ -1966,7 +2288,7 @@
         (field
           (name "SKiDL Tag") "U4")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "ADS1115"))
@@ -1978,18 +2300,18 @@
       (ref "U5")
       (value "H11AA1")
       (description "AC-input optocoupler (zero cross)")
-      (footprint "Package_DIP:SMDIP-6_W9.53mm")
+      (footprint "coffee:H11AA1_SMT_LeadBend")
       (fields
         (field
           (name "Description") "AC-input optocoupler (zero cross)")
         (field
-          (name "Footprint") "Package_DIP:SMDIP-6_W9.53mm")
+          (name "Footprint") "coffee:H11AA1_SMT_LeadBend")
         (field
           (name "Datasheet"))
         (field
           (name "SKiDL Tag") "U5")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "H11AA1"))
@@ -2012,7 +2334,7 @@
         (field
           (name "SKiDL Tag") "U6")
         (field
-          (name "SKiDL Line") "controller.py:61"))
+          (name "SKiDL Line") "controller.py:62"))
       (libsource
         (lib "NO_LIB")
         (part "USBLC6-2SC6"))
@@ -2050,6 +2372,10 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
+        (ref "J15")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
         (ref "J7")
         (pin "1")
         (pintype "PASSIVE"))
@@ -2078,6 +2404,18 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
+        (ref "R34")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R39")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R40")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
         (ref "R6")
         (pin "1")
         (pintype "PASSIVE"))
@@ -2095,7 +2433,7 @@
         (pintype "PASSIVE"))
       (node
         (ref "U1")
-        (pin "2")
+        (pin "5")
         (pintype "POWER-OUT"))
       (node
         (ref "U2")
@@ -2130,11 +2468,19 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
+        (ref "D11")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
         (ref "D2")
         (pin "1")
         (pintype "PASSIVE"))
       (node
         (ref "J10")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "J14")
         (pin "1")
         (pintype "PASSIVE"))
       (node
@@ -2166,9 +2512,17 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
+        (ref "R38")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U1")
+        (pin "1")
+        (pintype "POWER-IN"))
+      (node
         (ref "U1")
         (pin "3")
-        (pintype "POWER-IN")))
+        (pintype "INPUT")))
     (net
       (code 3)
       (name "5V_HLK")
@@ -2338,6 +2692,10 @@
         (pin "2")
         (pintype "PASSIVE"))
       (node
+        (ref "C20")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
         (ref "C3")
         (pin "2")
         (pintype "PASSIVE"))
@@ -2366,6 +2724,10 @@
         (pin "2")
         (pintype "PASSIVE"))
       (node
+        (ref "D10")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
         (ref "D3")
         (pin "2")
         (pintype "PASSIVE"))
@@ -2383,10 +2745,14 @@
         (pintype "PASSIVE"))
       (node
         (ref "J11")
-        (pin "3")
+        (pin "4")
         (pintype "PASSIVE"))
       (node
         (ref "J13")
+        (pin "4")
+        (pintype "PASSIVE"))
+      (node
+        (ref "J15")
         (pin "4")
         (pintype "PASSIVE"))
       (node
@@ -2438,6 +2804,10 @@
         (pin "2")
         (pintype "PASSIVE"))
       (node
+        (ref "Q4")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
         (ref "R12")
         (pin "2")
         (pintype "PASSIVE"))
@@ -2470,6 +2840,10 @@
         (pin "2")
         (pintype "PASSIVE"))
       (node
+        (ref "R37")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
         (ref "SW1")
         (pin "2")
         (pintype "PASSIVE"))
@@ -2479,7 +2853,7 @@
         (pintype "PASSIVE"))
       (node
         (ref "U1")
-        (pin "1")
+        (pin "2")
         (pintype "POWER-IN"))
       (node
         (ref "U2")
@@ -2571,6 +2945,90 @@
         (pintype "PASSIVE")))
     (net
       (code 16)
+      (name "HTR_EN_CMD")
+      (class "Default")
+      (node
+        (ref "R36")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U2")
+        (pin "12")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 17)
+      (name "HTR_EN_G")
+      (class "Default")
+      (node
+        (ref "Q4")
+        (pin "1")
+        (pintype "INPUT"))
+      (node
+        (ref "R36")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R37")
+        (pin "1")
+        (pintype "PASSIVE")))
+    (net
+      (code 18)
+      (name "HTR_EN_LED")
+      (class "Default")
+      (node
+        (ref "D12")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R38")
+        (pin "2")
+        (pintype "PASSIVE")))
+    (net
+      (code 19)
+      (name "HTR_EN_SSR-")
+      (class "Default")
+      (node
+        (ref "D11")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "D12")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "J14")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "Q4")
+        (pin "3")
+        (pintype "PASSIVE")))
+    (net
+      (code 20)
+      (name "IO15_STRAP")
+      (class "Default")
+      (node
+        (ref "R40")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U2")
+        (pin "23")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 21)
+      (name "IO8_STRAP")
+      (class "Default")
+      (node
+        (ref "R39")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U2")
+        (pin "10")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 22)
       (name "IO9_BOOT")
       (class "Default")
       (node
@@ -2582,7 +3040,7 @@
         (pin "15")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 17)
+      (code 23)
       (name "MAINS_L")
       (class "Default")
       (node
@@ -2591,22 +3049,22 @@
         (pintype "PASSIVE"))
       (node
         (ref "J1")
-        (pin "1")
+        (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 18)
+      (code 24)
       (name "MAINS_N")
       (class "Default")
       (node
         (ref "J1")
-        (pin "2")
+        (pin "1")
         (pintype "PASSIVE"))
       (node
         (ref "R5")
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 19)
+      (code 25)
       (name "NTC_AIN2")
       (class "Default")
       (node
@@ -2626,7 +3084,7 @@
         (pin "6")
         (pintype "INPUT")))
     (net
-      (code 20)
+      (code 26)
       (name "PUMP_CMD")
       (class "Default")
       (node
@@ -2638,7 +3096,7 @@
         (pin "16")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 21)
+      (code 27)
       (name "PUMP_G")
       (class "Default")
       (node
@@ -2654,7 +3112,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 22)
+      (code 28)
       (name "PUMP_LED")
       (class "Default")
       (node
@@ -2666,7 +3124,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 23)
+      (code 29)
       (name "PUMP_SSR-")
       (class "Default")
       (node
@@ -2682,7 +3140,7 @@
         (pin "3")
         (pintype "PASSIVE")))
     (net
-      (code 24)
+      (code 30)
       (name "P_AIN0")
       (class "Default")
       (node
@@ -2702,7 +3160,7 @@
         (pin "4")
         (pintype "INPUT")))
     (net
-      (code 25)
+      (code 31)
       (name "P_SIG")
       (class "Default")
       (node
@@ -2718,7 +3176,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 26)
+      (code 32)
       (name "RXD0")
       (class "Default")
       (node
@@ -2730,9 +3188,13 @@
         (pin "24")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 27)
+      (code 33)
       (name "SCL")
       (class "Default")
+      (node
+        (ref "J15")
+        (pin "3")
+        (pintype "PASSIVE"))
       (node
         (ref "R9")
         (pin "2")
@@ -2746,9 +3208,13 @@
         (pin "10")
         (pintype "INPUT")))
     (net
-      (code 28)
+      (code 34)
       (name "SDA")
       (class "Default")
+      (node
+        (ref "J15")
+        (pin "2")
+        (pintype "PASSIVE"))
       (node
         (ref "R8")
         (pin "2")
@@ -2762,7 +3228,7 @@
         (pin "9")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 29)
+      (code 35)
       (name "SPARE_AIN3")
       (class "Default")
       (node
@@ -2778,7 +3244,7 @@
         (pin "7")
         (pintype "INPUT")))
     (net
-      (code 30)
+      (code 36)
       (name "SPARE_IN")
       (class "Default")
       (node
@@ -2790,7 +3256,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 31)
+      (code 37)
       (name "STATUS_A")
       (class "Default")
       (node
@@ -2802,7 +3268,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 32)
+      (code 38)
       (name "STATUS_LED")
       (class "Default")
       (node
@@ -2814,7 +3280,7 @@
         (pin "26")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 33)
+      (code 39)
       (name "SW_BREW")
       (class "Default")
       (node
@@ -2834,7 +3300,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 34)
+      (code 40)
       (name "SW_BREW_IN")
       (class "Default")
       (node
@@ -2850,7 +3316,43 @@
         (pin "18")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 35)
+      (code 41)
+      (name "SW_POWER")
+      (class "Default")
+      (node
+        (ref "D10")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "J11")
+        (pin "3")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R34")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R35")
+        (pin "1")
+        (pintype "PASSIVE")))
+    (net
+      (code 42)
+      (name "SW_POWER_IN")
+      (class "Default")
+      (node
+        (ref "C20")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R35")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U2")
+        (pin "9")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 43)
       (name "SW_STEAM")
       (class "Default")
       (node
@@ -2870,7 +3372,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 36)
+      (code 44)
       (name "SW_STEAM_IN")
       (class "Default")
       (node
@@ -2886,7 +3388,7 @@
         (pin "19")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 37)
+      (code 45)
       (name "TC+")
       (class "Default")
       (node
@@ -2902,7 +3404,7 @@
         (pin "3")
         (pintype "INPUT")))
     (net
-      (code 38)
+      (code 46)
       (name "TC-")
       (class "Default")
       (node
@@ -2918,7 +3420,7 @@
         (pin "2")
         (pintype "INPUT")))
     (net
-      (code 39)
+      (code 47)
       (name "TC_CS")
       (class "Default")
       (node
@@ -2934,7 +3436,7 @@
         (pin "6")
         (pintype "INPUT")))
     (net
-      (code 40)
+      (code 48)
       (name "TC_SCK")
       (class "Default")
       (node
@@ -2946,7 +3448,7 @@
         (pin "5")
         (pintype "INPUT")))
     (net
-      (code 41)
+      (code 49)
       (name "TC_SO")
       (class "Default")
       (node
@@ -2958,7 +3460,7 @@
         (pin "7")
         (pintype "OUTPUT")))
     (net
-      (code 42)
+      (code 50)
       (name "TXD0")
       (class "Default")
       (node
@@ -2970,7 +3472,7 @@
         (pin "25")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 43)
+      (code 51)
       (name "USB_D+")
       (class "Default")
       (node
@@ -2994,7 +3496,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 44)
+      (code 52)
       (name "USB_D-")
       (class "Default")
       (node
@@ -3018,7 +3520,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 45)
+      (code 53)
       (name "V5_AIN1")
       (class "Default")
       (node
@@ -3038,7 +3540,7 @@
         (pin "5")
         (pintype "INPUT")))
     (net
-      (code 46)
+      (code 54)
       (name "VALVE_CMD")
       (class "Default")
       (node
@@ -3050,7 +3552,7 @@
         (pin "17")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 47)
+      (code 55)
       (name "VALVE_G")
       (class "Default")
       (node
@@ -3066,7 +3568,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 48)
+      (code 56)
       (name "VALVE_LED")
       (class "Default")
       (node
@@ -3078,7 +3580,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 49)
+      (code 57)
       (name "VALVE_SSR-")
       (class "Default")
       (node
@@ -3094,7 +3596,7 @@
         (pin "3")
         (pintype "PASSIVE")))
     (net
-      (code 50)
+      (code 58)
       (name "VBUS")
       (class "Default")
       (node
@@ -3122,7 +3624,7 @@
         (pin "5")
         (pintype "PASSIVE")))
     (net
-      (code 51)
+      (code 59)
       (name "ZC")
       (class "Default")
       (node
@@ -3142,7 +3644,7 @@
         (pin "5")
         (pintype "OPEN-COLLECTOR")))
     (net
-      (code 52)
+      (code 60)
       (name "ZC_A")
       (class "Default")
       (node
@@ -3151,10 +3653,10 @@
         (pintype "PASSIVE"))
       (node
         (ref "U5")
-        (pin "1")
+        (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 53)
+      (code 61)
       (name "ZC_B")
       (class "Default")
       (node
@@ -3163,10 +3665,10 @@
         (pintype "PASSIVE"))
       (node
         (ref "U5")
-        (pin "2")
+        (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 54)
+      (code 62)
       (name "ZC_F")
       (class "Default")
       (node

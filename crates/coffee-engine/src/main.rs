@@ -51,6 +51,10 @@ pub struct Args {
     /// Advertise the emulator lab API to the UI.
     #[arg(long)]
     pub lab_url: Option<String>,
+    /// Always-on wiring: boot into standby, power rocker is a logic input
+    /// (sets `power.always_on`, overriding any config).
+    #[arg(long)]
+    pub always_on: bool,
 }
 
 pub type SharedNode = Node<Box<dyn Storage + Send>>;
@@ -90,6 +94,11 @@ fn main() -> Result<()> {
             &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
         )
         .with_context(|| format!("parsing {}", p.display()))?;
+        node.set_config(cfg).map_err(anyhow::Error::msg)?;
+    }
+    if args.always_on {
+        let mut cfg = node.engine.cfg.clone();
+        cfg.power.always_on = true;
         node.set_config(cfg).map_err(anyhow::Error::msg)?;
     }
     if let Some(sel) = &args.profile {

@@ -39,6 +39,7 @@ pub fn load_log(path: &Path, cfg: &ModelConfig) -> Result<Vec<Row>> {
                     heater: o.heater,
                     pump: o.pump,
                     valve: o.valve,
+                    relay_open: false,
                 },
                 inputs: s.inputs,
                 tc: max31855::decode(s.max31855)
@@ -302,6 +303,7 @@ mod tests {
                     heater,
                     pump: false,
                     valve: false,
+                    relay_open: false,
                 },
                 inputs: 0,
                 tc: None,

@@ -96,6 +96,7 @@ pub fn run_file(path: &Path, opts: &RunOpts) -> Result<Report> {
             heater: a.heater,
             pump: a.pump,
             valve: a.valve,
+            relay_open: !a.heater_enable,
         });
         let t = sim.m.t;
         runner.step(t, &mut sim)?;
