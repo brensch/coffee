@@ -28,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #   >= 4.7k, ADC divider), 0 none (empty pin).
 #   vulnerable: a direct GPIO / ADC pin that must never see more than 3.3 V from a >= medium source.
 NETCLASS = {"GND": "GND", "+5V": "S5", "+5V_IN": "S5IN", "+3V3": "S3",
-            "HEATER_OUT": "DR", "PUMP_OUT": "DR", "VALVE_OUT": "DR",
+            "HEATER_OUT": "DR", "HEATER_EN_OUT": "DR", "PUMP_OUT": "DR", "VALVE_OUT": "DR",
             "LED_PWR": "LEDDRV", "LED_COFFEE": "LEDDRV", "LED_STEAM": "LEDDRV",
             "SW_POWER_IN": "SWIN", "SW_BREW_IN": "SWIN", "SW_STEAM_IN": "SWIN",
             "SCALE_SCK": "SCK", "SCALE_DOUT1": "DIN", "SCALE_DOUT2": "DIN",
@@ -60,15 +60,17 @@ def board_drive(cls, st, i):
 #   CHIP sup gnd ios outs   HX711 / transducer: protection diodes from every pin to its rail and ground
 #   SRC g v      the 5 V module output: v = g + 5, floating until one side is tied
 ROLE_NET = {   # role in a lead -> the net of its home socket that role sits on
-    "J2": {"X": "+5V", "h": "HEATER_OUT"},   # v32: the heater SSR only (pump/valve are on-board triacs)
-    "J7": {"swB": "SW_BREW_IN", "swS": "SW_STEAM_IN", "K": "GND",
+    "J2": {"X": "+5V", "h": "HEATER_OUT", "r": "HEATER_EN_OUT"},   # v50: heater SSR + heater-enable relay coil
+    "J7": {"swP": "SW_POWER_IN", "swB": "SW_BREW_IN", "swS": "SW_STEAM_IN", "K": "GND",
            "L1": "LED_PWR", "L2": "LED_COFFEE", "L3": "LED_STEAM"},
     "J10": {"G": "GND", "V": "+3V3", "SCK": "SCALE_SCK", "D1": "SCALE_DOUT1", "D2": "SCALE_DOUT2"},   # v30: VCC+VDD on 3V3
     "J6": {"S": "P_SIG", "V": "+5V", "G": "GND"},
 }
 LEADS = {
     "J2": [("HSSR", "X", "h")],
-    "J7": [("SW", "swB", "K"), ("SW", "swS", "K"),
+    # v50: the relay coil on J2.3 isn't modelled as an element: J2 is the only 4-pin socket, so its lead
+    # never meets another socket (GROUPS stays empty; load_board() fails the build if that changes).
+    "J7": [("SW", "swP", "K"), ("SW", "swB", "K"), ("SW", "swS", "K"),
            ("LEDR", "L1", "K"), ("LEDR", "L2", "K"), ("LEDR", "L3", "K")],
     "J10": [("CHIP", ["V"], "G", ["SCK", "D1", "D2"], ["D1", "D2"])],
     "J6": [("CHIP", ["V"], "G", ["S"], ["S"])],
@@ -265,6 +267,8 @@ def load_board():
     for r in socks:
         by_n.setdefault(len(P[r]["pins"]), []).append(r)
     GROUPS[:] = [g for g in by_n.values() if len(g) > 1]
+    if any("J2" in g for g in GROUPS):
+        raise SystemExit("J2 shares its size with another socket, but its relay coil (J2.3) isn't modelled here")
     print("lead sockets by size: " + ", ".join(f"{n}-pin {'/'.join(g)}" for n, g in sorted(by_n.items())))
     return {r: [P[r]["pins"][str(i)] for i in range(1, len(P[r]["pins"]) + 1)] for r in socks}
 
