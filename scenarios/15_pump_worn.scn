@@ -2,6 +2,8 @@ name "worn pump (60% stroke volume) runs flat out and still holds ~7.5 bar"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 16min
 model pump.wear = 0.6
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 30s as warm: brew on
 when engine.state == brew_done as done:

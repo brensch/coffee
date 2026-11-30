@@ -1,6 +1,8 @@
 name "scale disconnects mid-shot: profile max time ends the shot"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 16min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 30s as warm: brew on
 at warm+18s: set scale.connected = 0

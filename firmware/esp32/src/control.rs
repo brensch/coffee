@@ -61,6 +61,10 @@ pub struct Pins {
     pub valve: peripherals::GPIO18<'static>,
     pub pump: peripherals::GPIO19<'static>,
     pub heater: peripherals::GPIO20<'static>,
+    /// v50: heater-enable relay coil driver (J2.3), HIGH = closed.
+    pub heater_enable: peripherals::GPIO2<'static>,
+    /// v50: power switch (J7.1), dry contact to GND.
+    pub power: peripherals::GPIO14<'static>,
     pub brew: peripherals::GPIO6<'static>,
     pub steam: peripherals::GPIO7<'static>,
     /// Status LED (v24: on U0TXD, so it also flickers with the ROM boot log)
@@ -87,9 +91,11 @@ pub async fn run(p: Pins, mut node: NodeT) {
     let mut valve = Output::new(p.valve, Level::Low, OutputConfig::default());
     let mut pump = Output::new(p.pump, Level::Low, OutputConfig::default());
     let mut heater = Output::new(p.heater, Level::Low, OutputConfig::default());
+    let mut heater_enable = Output::new(p.heater_enable, Level::Low, OutputConfig::default());
     let mut led = Output::new(p.led, Level::Low, OutputConfig::default());
     let brew_sw = Input::new(p.brew, InputConfig::default().with_pull(Pull::Up));
     let steam_sw = Input::new(p.steam, InputConfig::default().with_pull(Pull::Up));
+    let power_sw = Input::new(p.power, InputConfig::default().with_pull(Pull::Up));
     let mut panel = [
         Output::new(p.led_power, Level::Low, OutputConfig::default()),
         Output::new(p.led_coffee, Level::Low, OutputConfig::default()),
@@ -131,8 +137,11 @@ pub async fn run(p: Pins, mut node: NodeT) {
     ));
 
     let clock = CycleClock::new(now_us(), mains_hz);
-    let mut brew = Debounce::new(DEBOUNCE_CYCLES);
-    let mut steam = Debounce::new(DEBOUNCE_CYCLES);
+    // v50: primed with each switch's position now (the pull-ups have long settled through the
+    // setup above), so a rocker left on through a power cut is a position, never a press.
+    let mut brew = Debounce::primed(DEBOUNCE_CYCLES, brew_sw.is_low());
+    let mut steam = Debounce::primed(DEBOUNCE_CYCLES, steam_sw.is_low());
+    let mut power = Debounce::primed(DEBOUNCE_CYCLES, power_sw.is_low());
     let mut ota_gate = OtaGate::default();
     let (mut p_acc, mut v5_acc) = (Oversample::default(), Oversample::default());
     // Last raw (uncorrected) readings: the fallback when a cycle has no samples, so the rail
@@ -181,7 +190,9 @@ pub async fn run(p: Pins, mut node: NodeT) {
         if steam.update(steam_sw.is_low()) {
             inputs |= input::STEAM;
         }
-        // v35: no power-rocker input (it switches the machine's mains, this board included).
+        if power.update(power_sw.is_low()) {
+            inputs |= input::POWER;
+        }
         scale.poll();
         let (scale_mg, scale_ok) = scale.read_mg(&node.engine.cfg.scale);
         if scale_ok {
@@ -201,6 +212,9 @@ pub async fn run(p: Pins, mut node: NodeT) {
         let a = node.tick(&s);
         // Applied now, for cycle k+1: each zero-cross SSR switches at its next zero
         // crossing, so a load raised here conducts for one whole cycle.
+        // The relay first: the engine only raises `heater` once the relay has been closed and
+        // settled, and keeps the relay one cycle past the heater's last (it never switches load).
+        heater_enable.set_level(a.heater_enable.into());
         heater.set_level(a.heater.into());
         pump.set_level(a.pump.into());
         valve.set_level(a.valve.into());

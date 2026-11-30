@@ -1,6 +1,8 @@
 name "probe reading freezes a few degrees under setpoint: energy-balance heater check"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 12min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 # The reading sticks at ~89 C during warm-up (setpoint 93). A plain PID then keeps adding heat the
 # reading never shows, and the boiler climbs to the steam thermostat in brew mode. The heat delivered

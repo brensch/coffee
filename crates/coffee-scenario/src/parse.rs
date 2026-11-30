@@ -187,7 +187,7 @@ impl P {
     fn action(&mut self) -> Result<Action> {
         let kw = self.ident()?;
         Ok(match kw.as_str() {
-            "brew" | "steam" | "water" => {
+            "power" | "brew" | "steam" | "water" => {
                 let v = self.ident()?;
                 let on = match v.as_str() {
                     "on" => 1.0,
@@ -225,7 +225,7 @@ impl P {
             "mark" => Action::Mark(self.string()?),
             "end" => Action::End,
             _ => bail!(
-                "unknown action `{kw}` (brew, steam, water, wand, fresh puck, set, ramp, mark, end)"
+                "unknown action `{kw}` (power, brew, steam, water, wand, fresh puck, set, ramp, mark, end)"
             ),
         })
     }

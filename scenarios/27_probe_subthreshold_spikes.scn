@@ -2,6 +2,8 @@ name "EMI spikes too small to reject must not bias the boiler hot"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 16min
 model thermocouple.noise_uv = 6
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 # 400 uV (~10 C) spikes pass the 12 C step filter. The control loop must average them out, not
 # turn them into net heat (a D term on the lag-compensated reading held the water at 105 C).

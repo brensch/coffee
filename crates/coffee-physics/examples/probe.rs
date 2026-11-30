@@ -4,6 +4,7 @@ fn main() {
     let mut m = Machine::new(ModelConfig::default(), 1);
     let on = Actuators {
         heater: true,
+        heater_enable: true,
         ..Default::default()
     };
     let mut t = 0.0;
@@ -29,6 +30,7 @@ fn main() {
         pump: true,
         valve: true,
         heater: false,
+        heater_enable: false,
     };
     for i in 0..(30.0 / m.period_s()) as usize {
         m.sensor_frame();

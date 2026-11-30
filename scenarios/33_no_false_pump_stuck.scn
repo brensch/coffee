@@ -1,6 +1,8 @@
 name "no stuck-pump false alarm: shots, a blind-basket backflush, steam and a cold start"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 20min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 30s as warm: brew on
 when engine.state == brew_done as done: mark "shot finished"

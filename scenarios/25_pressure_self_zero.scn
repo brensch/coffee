@@ -4,6 +4,8 @@ duration 1min
 # The part reads 0.25 bar high at atmospheric. Cold at power-on, the engine
 # adopts that as zero (it is within the 0.3 bar band of the install zero).
 model pressure_sensor.offset_bar = 0.25
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 expect at 2s: hydraulics.pressure < 0.02
 expect at 2s: engine.pressure < 0.08 and engine.pressure > -0.08

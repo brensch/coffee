@@ -440,6 +440,7 @@ impl<S: Storage> Node<S> {
                             t.heat_soak * 100.0
                         ),
                         S::Fault => String::from("machine is in a fault state"),
+                        S::Standby => String::from("the machine is off: turn it on first"),
                         other => format!("machine is busy ({})", other.name()),
                     };
                     return Err(why);
@@ -447,6 +448,8 @@ impl<S: Storage> Node<S> {
                 self.engine.command(EngCmd::StartBrew)
             }
             Command::StopBrew => self.engine.command(EngCmd::StopBrew),
+            Command::Wake => self.engine.command(EngCmd::Wake),
+            Command::Standby => self.engine.command(EngCmd::Standby),
             Command::ClearFaults => self.engine.command(EngCmd::ClearFaults),
             Command::SetBrewTemp { c } => self.engine.command(EngCmd::SetBrewTemp(c)),
             Command::SetSteamTemp { c } => self.engine.command(EngCmd::SetSteamTemp(c)),
@@ -530,7 +533,15 @@ mod tests {
     use coffee_core::sensors;
     use coffee_io::input;
 
+    /// A node whose machine has been turned on through the API (v50: it boots into standby).
     fn node() -> Node<MemStorage> {
+        let mut n = asleep_node();
+        let r = n.handle_http("POST", "/api/command", br#"{"cmd":"wake"}"#);
+        assert!(core::str::from_utf8(&r.body).unwrap().contains("\"ok\":true"));
+        n
+    }
+
+    fn asleep_node() -> Node<MemStorage> {
         Node::new(
             MemStorage::default(),
             NodeOptions {
@@ -685,5 +696,25 @@ mod tests {
             list.contains("\"id\":1"),
             "stored shot missing from list after restart: {list}"
         );
+    }
+
+    #[test]
+    fn boots_off_and_refuses_a_shot_until_woken() {
+        let mut n = asleep_node();
+        for i in 0..120 {
+            n.tick(&frame(i, 93.0, 0));
+        }
+        assert_eq!(n.engine.state(), coffee_io::EngineState::Standby);
+        let r = n.handle_http("POST", "/api/command", br#"{"cmd":"start_brew","force":true}"#);
+        let body = String::from_utf8(r.body).unwrap();
+        assert!(body.contains("\"ok\":false") && body.contains("standby"), "{body}");
+        n.handle_http("POST", "/api/command", br#"{"cmd":"wake"}"#);
+        for i in 120..240 {
+            n.tick(&frame(i, 93.0, 0));
+        }
+        assert_ne!(n.engine.state(), coffee_io::EngineState::Standby);
+        n.handle_http("POST", "/api/command", br#"{"cmd":"standby"}"#);
+        n.tick(&frame(240, 93.0, 0));
+        assert_eq!(n.engine.state(), coffee_io::EngineState::Standby);
     }
 }

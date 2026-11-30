@@ -1,0 +1,13 @@
+name "Heater SSR shorted and its relay welded: software can't stop it, the steam thermostat holds"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 20min
+at 100ms: power on
+
+when engine.state == ready for 20s as warm: set heater_relay.fault = stuck_on
+at warm+1s: set heater_triac.fault = stuck_on
+
+expect eventually engine.faults has temp_runaway or engine.faults has over_temp from warm by warm+120s
+# Both series contacts closed: only the bimetal cutout (145 C) bounds the boiler.
+expect always boiler.temp < 175
+expect eventually thermostat.open == 1 from warm
+expect never fuse.blown == 1

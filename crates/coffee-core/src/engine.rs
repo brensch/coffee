@@ -1,6 +1,6 @@
 //! The engine state machine. See the crate docs for the timing contract.
 
-use crate::config::EngineConfig;
+use crate::config::{EngineConfig, PowerSwitch};
 use crate::control::{Lpf, Pid, SigmaDelta};
 use crate::profile::{Observed, Profile, Target};
 use crate::pump;
@@ -23,6 +23,23 @@ const LATCHING: u16 = fault::OVER_TEMP
     // the triac stays shorted: the fault must stay until the machine has been unplugged
     | fault::PUMP_STUCK_ON;
 
+/// Heater-enable relay (v50, TE T9AS1D22-5): operate and release take 15 ms at most, bounce
+/// included (TE datasheet, "Operate/release time max."). The SSR may only fire once the relay has
+/// been closed this long, so the relay never makes the heater current; on the way to Standby it
+/// opens one cycle after the SSR's last cycle, so in normal use it never breaks it either.
+const RELAY_SETTLE_S: f64 = 0.035;
+
+/// Faults that open the heater-enable relay at once, mid-cycle if need be: the ones where the
+/// heater itself may be the problem, or the boiler temperature can't be seen. Every fault already
+/// stops the heater *command*; a pressure fault doesn't also need to click the relay.
+const RELAY_FAULTS: u16 = fault::OVER_TEMP
+    | fault::TEMP_RUNAWAY
+    | fault::TEMP_IMPLAUSIBLE
+    | fault::HEATER_INEFFECTIVE
+    | fault::TEMP_SENSOR
+    | fault::NO_WATER
+    | fault::PUMP_STUCK_ON;
+
 /// Requests from the UI / API (front-panel switches arrive in the sensor frame).
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -36,6 +53,10 @@ pub enum Command {
     SetSteamTemp(f32),
     SetConfig(EngineConfig),
     ClearFaults,
+    /// Leave Standby and heat (v50). The API's equivalent of the power switch.
+    Wake,
+    /// Go to Standby: heater, its relay, pump and valve off. Ends a shot in progress.
+    Standby,
 }
 
 /// Why a brew ended.
@@ -154,6 +175,26 @@ pub struct Engine {
 
     // state tracking
     prev_inputs: u8,
+    /// The first frame's switch positions are a baseline, not edges: a rocker left on through a
+    /// power cut must not wake the machine when mains comes back.
+    inputs_seen: bool,
+
+    // power (v50: always-on controller)
+    /// The user wants the machine on. Cleared by Standby (switch, API or idle timeout); a fault
+    /// doesn't clear it, so a transient fault mid-warm-up resumes heating once cleared.
+    awake: bool,
+    pending_wake: bool,
+    pending_standby: bool,
+    /// Momentary switch: when a press that started while awake began (held = off).
+    power_press_t: Option<f64>,
+    /// Last time anything happened, for auto-standby.
+    last_activity_t: f64,
+    /// Coolest reading since entering Standby (heater powered while off: TEMP_RUNAWAY).
+    standby_min_c: Option<f32>,
+    /// Heater-enable relay output, when it last closed, and whether the SSR fired last cycle.
+    relay_on: bool,
+    relay_closed_t: f64,
+    heater_was_on: bool,
     /// The coffee switch was turned on and the shot waits for Ready (cleared when it starts or
     /// when the switch goes off): the switch never starts a shot on a machine still heating.
     brew_switch_waiting: bool,
@@ -234,6 +275,16 @@ impl Engine {
             target_pressure: f32::NAN,
             target_flow: f32::NAN,
             prev_inputs: 0,
+            inputs_seen: false,
+            awake: false,
+            pending_wake: false,
+            pending_standby: false,
+            power_press_t: None,
+            last_activity_t: 0.0,
+            standby_min_c: None,
+            relay_on: false,
+            relay_closed_t: 0.0,
+            heater_was_on: false,
             brew_switch_waiting: false,
             in_band_since: None,
             brew: None,
@@ -277,8 +328,13 @@ impl Engine {
     pub fn command(&mut self, cmd: Command) -> Result<(), &'static str> {
         match cmd {
             Command::StartBrew => {
+                if !self.awake {
+                    return Err("the machine is in standby: turn it on first");
+                }
                 self.pending_start = true;
             }
+            Command::Wake => self.pending_wake = true,
+            Command::Standby => self.pending_standby = true,
             Command::Flush(secs) => {
                 if !matches!(self.state, EngineState::Heating | EngineState::Ready) {
                     return Err("can only flush while idle");
@@ -413,14 +469,23 @@ impl Engine {
         self.update_flow(p, dt);
 
         let inputs = s.inputs;
+        if !self.inputs_seen {
+            self.inputs_seen = true;
+            self.prev_inputs = inputs;
+        }
         let rising = inputs & !self.prev_inputs;
         let falling = !inputs & self.prev_inputs;
         self.prev_inputs = inputs;
 
         self.safety_checks(p);
-        // v35: no standby. The power rocker switches the machine's mains, the controller included,
-        // so whenever this runs the machine is on.
-        self.state_machine(inputs, rising, falling, p);
+        // v50: the controller is always on; the power switch, the API and the idle timeout decide
+        // whether the machine is. A switch that wakes it does only that (no cold shot).
+        let woke = self.power(inputs, rising, falling);
+        if self.awake {
+            self.state_machine(inputs, if woke { rising & !input::BREW } else { rising }, falling, p);
+        } else {
+            self.standby_state();
+        }
         if let Some((until, _)) = self.settle {
             if self.t <= until {
                 let w = self.cup_weight();
@@ -448,11 +513,24 @@ impl Engine {
         if self.faults != 0 {
             self.pump_duty = 0.0;
         }
-        // The heater's only way out: a permit (no fault, a valid temperature) or no heat. Burst
-        // firing: whole cycles, by sigma-delta.
-        let permit = heat::permit(self.faults, self.temp_valid());
+        // Heater-enable relay: closed while the machine is awake and no heater-side fault is
+        // active. On the way to Standby it stays closed one more cycle if the SSR fired last cycle
+        // (the SSR stops at that cycle's zero crossing, then the relay opens dry); a relay fault
+        // opens it at once.
+        let relay_fault = self.faults & RELAY_FAULTS != 0;
+        let relay_req = self.awake && self.state != EngineState::Standby && !relay_fault;
+        let relay = relay_req || (self.relay_on && self.heater_was_on && !relay_fault);
+        if relay && !self.relay_on {
+            self.relay_closed_t = self.t;
+        }
+        self.relay_on = relay;
+        let relay_ready = relay_req && self.t - self.relay_closed_t >= RELAY_SETTLE_S;
+        // The heater's only way out: a permit (no fault, awake, a valid temperature, the relay
+        // settled) or no heat. Burst firing: whole cycles, by sigma-delta.
+        let permit = heat::permit(self.faults, self.temp_valid(), relay_ready);
         let (heater, delivered) = self.heater.fire(permit, self.heater_duty);
         self.heater_duty = delivered;
+        self.heater_was_on = heater;
         // What the heater really does (after the fault override): the duty average and the
         // energy balance must not count heat that was requested but never delivered.
         self.heater_duty_avg.update(self.heater_duty, dt, 20.0);
@@ -475,6 +553,7 @@ impl Engine {
         ActuatorFrame {
             cycle: s.cycle,
             heater,
+            heater_enable: relay,
             pump: self.pump_on,
             valve,
             // the front-panel lamps the board drives this cycle, on the sensor frame's crystal clock
@@ -725,6 +804,19 @@ impl Engine {
                 self.set_fault(fault::OVER_TEMP, true);
             }
 
+            // Standby: the heater is commanded off and its relay is open, so the boiler can only
+            // cool. Warming well past the coolest reading since means the element is powered
+            // anyway (SSR and relay both failed closed): only unplugging stops that now.
+            if self.state == EngineState::Standby {
+                let min = self.standby_min_c.map_or(temp, |m| m.min(temp));
+                self.standby_min_c = Some(min);
+                if temp - min > self.cfg.power.standby_rise_c {
+                    self.set_fault(fault::TEMP_RUNAWAY, true);
+                }
+            } else {
+                self.standby_min_c = None;
+            }
+
             // Heater ineffective, as an energy balance: over each window, the heat actually
             // delivered minus the most the boiler can lose (`heater_check_loss_max_w`), spread over
             // the most it can hold (`heater_check_c_max_j_k`), is the least the reading must rise.
@@ -914,9 +1006,12 @@ impl Engine {
         }
 
         match self.state {
-            EngineState::Boot | EngineState::Fault => {
+            EngineState::Boot | EngineState::Fault | EngineState::Standby => {
                 if self.temp_valid() {
                     self.state = EngineState::Heating;
+                    self.in_band_since = None;
+                } else {
+                    self.state = EngineState::Boot;
                 }
             }
             EngineState::Heating | EngineState::Ready => {
@@ -985,6 +1080,86 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Wake and standby requests (power switch, API, idle timeout). Returns whether the machine
+    /// woke this tick.
+    fn power(&mut self, inputs: u8, rising: u8, falling: u8) -> bool {
+        let pc = self.cfg.power.clone();
+        let mut wake = core::mem::take(&mut self.pending_wake);
+        let mut sleep = core::mem::take(&mut self.pending_standby);
+        match pc.switch {
+            PowerSwitch::Latching => {
+                wake |= rising & input::POWER != 0;
+                sleep |= falling & input::POWER != 0;
+            }
+            PowerSwitch::Momentary => {
+                if rising & input::POWER != 0 {
+                    if self.awake {
+                        self.power_press_t = Some(self.t);
+                    } else {
+                        wake = true;
+                    }
+                }
+                if inputs & input::POWER == 0 {
+                    self.power_press_t = None;
+                }
+                if self.power_press_t.is_some_and(|t0| self.t - t0 >= pc.momentary_hold_s as f64) {
+                    self.power_press_t = None;
+                    sleep = true;
+                }
+            }
+        }
+        // In Standby the brew, steam and water switches wake the machine too: the brew switch
+        // only wakes it (the caller drops its edge), a steam switch goes on into steam mode.
+        if !self.awake && rising & (input::BREW | input::STEAM | input::WATER) != 0 {
+            wake = true;
+        }
+        // Idle timeout. Steam mode isn't activity: a steam switch forgotten on times out too.
+        let busy = self.busy();
+        if wake || busy || (rising | falling) & !input::SCALE_OK != 0 {
+            self.last_activity_t = self.t;
+        }
+        if self.awake && !busy && self.t - self.last_activity_t >= pc.auto_standby_s() {
+            sleep = true;
+        }
+        if sleep {
+            if self.awake {
+                self.enter_standby();
+            }
+            return false;
+        }
+        if wake && !self.awake {
+            self.awake = true;
+            return true;
+        }
+        false
+    }
+
+    /// A shot, flush or hot water running: never idle.
+    fn busy(&self) -> bool {
+        matches!(self.state, EngineState::Brewing | EngineState::BrewDone | EngineState::HotWater)
+    }
+
+    fn enter_standby(&mut self) {
+        if self.brew.as_ref().is_some_and(|b| b.ended.is_none()) {
+            self.end_brew(BrewEnd::UserStop);
+        }
+        if self.brew.is_some() {
+            self.finish_brew_done();
+        }
+        self.awake = false;
+        self.pending_start = false;
+        self.brew_switch_waiting = false;
+        self.power_press_t = None;
+        self.standby_state();
+    }
+
+    /// Asleep: nothing runs. A fault still shows (it outranks standby until cleared).
+    fn standby_state(&mut self) {
+        self.pending_start = false;
+        self.in_band_since = None;
+        self.state = if self.faults != 0 { EngineState::Fault } else { EngineState::Standby };
     }
 
     fn finish_brew_done(&mut self) {
@@ -1107,7 +1282,10 @@ impl Engine {
 
     fn control(&mut self, p: f32, dt: f32) {
         // ---- temperature ----
-        if self.temp_valid() {
+        if !self.awake {
+            self.heater_duty = 0.0;
+            self.temp_pid.reset();
+        } else if self.temp_valid() {
             let sp = self.body_setpoint();
             let flowing = matches!(self.state, EngineState::Brewing | EngineState::HotWater);
             let ff = if flowing {
@@ -1276,13 +1454,19 @@ impl Engine {
             heat_soak: self.heat_soak(),
             water_c: self.water_est.unwrap_or(f32::NAN),
             group_c: self.group_est.unwrap_or(f32::NAN),
+            standby_in_s: if self.awake && !self.busy() {
+                (self.cfg.power.auto_standby_s() - (self.t - self.last_activity_t)).max(0.0) as f32
+            } else {
+                f32::NAN
+            },
         }
     }
 }
 
 /// The heater output, behind a token. The heater bit in an [`ActuatorFrame`] comes only from
 /// [`Heater::fire`], which needs a [`Permit`], and the only way to get a permit is [`permit`]:
-/// no fault active and a valid boiler temperature. `Permit` has a private field,
+/// no fault active, a valid boiler temperature, and the heater-enable relay closed and settled
+/// (which also means the machine is awake). `Permit` has a private field,
 /// so no code outside this module can make one: a new code path that forgets the safety checks
 /// fails to compile instead of heating.
 mod heat {
@@ -1291,8 +1475,8 @@ mod heat {
     /// Proof that the heater may run this cycle.
     pub struct Permit(());
 
-    pub fn permit(faults: u16, temp_valid: bool) -> Option<Permit> {
-        (faults == 0 && temp_valid).then_some(Permit(()))
+    pub fn permit(faults: u16, temp_valid: bool, relay_ready: bool) -> Option<Permit> {
+        (faults == 0 && temp_valid && relay_ready).then_some(Permit(()))
     }
 
     #[derive(Clone, Debug, Default)]
@@ -1326,6 +1510,13 @@ mod tests {
     /// The board's temperature in these tests (cold junction).
     const CJ_C: f32 = 35.0;
 
+    /// An engine already switched on (the API's wake), as the tests before v50 assumed.
+    fn awake(cfg: EngineConfig, profile: Profile) -> Engine {
+        let mut e = Engine::new(cfg, profile);
+        e.command(Command::Wake).unwrap();
+        e
+    }
+
     fn frame(cfg: &EngineConfig, k: u32, temp_c: f32, nominal_bar: f32, inputs: u8) -> SensorFrame {
         // `nominal_bar` is what the uncalibrated transfer function would read.
         let per_ns = (1e9 / cfg.mains_hz) as u64;
@@ -1347,7 +1538,7 @@ mod tests {
         // The reading freezes 4 C under setpoint: the PID keeps adding heat the reading never
         // shows. The energy balance must catch it; a real boiler would have risen far more.
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let hz = cfg.mains_hz as u32;
         let mut k = 0;
         for _ in 0..(400 * hz) {
@@ -1366,7 +1557,7 @@ mod tests {
     fn steady_at_setpoint_does_not_trip_heater_check() {
         // A reading sitting at setpoint with idle duty must never trip the energy balance.
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let hz = cfg.mains_hz as u32;
         for k in 0..(900 * hz) {
             e.tick(&frame(&cfg, k, cfg.brew_temp_c, 0.0, 0));
@@ -1380,7 +1571,7 @@ mod tests {
             hot_water_pump_duty: 0.6,
             ..Default::default()
         };
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         for _ in 0..120 {
             e.tick(&frame(&cfg, k, 93.0, 0.0, 0));
@@ -1411,7 +1602,7 @@ mod tests {
     fn pumped_volume_counts_strokes() {
         // 60 Hz: each stroke at ~0 bar delivers curve(0)/60 ml.
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::flush(2.0));
+        let mut e = awake(cfg.clone(), Profile::flush(2.0));
         let mut k = 0;
         for _ in 0..100 {
             e.tick(&frame(&cfg, k, 93.0, 0.3, 0));
@@ -1447,7 +1638,7 @@ mod tests {
         // reaches Ready, never before. Turned off while waiting, it cancels.
         let cfg = EngineConfig { ready_requires_heat_soak: false, ..Default::default() };
         let sp = cfg.brew_temp_c;
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         for _ in 0..120 {
             e.tick(&frame(&cfg, k, sp - 30.0, 0.0, 0));
@@ -1482,7 +1673,7 @@ mod tests {
         }
         assert!(started, "never started after Ready (seen_ready {seen_ready}, state {:?})", e.state());
         // a switch turned on and off while heating leaves nothing armed
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         for i in 0..200u32 {
             let on = (60..120).contains(&i);
             e.tick(&frame(&cfg, i, sp - 30.0, 0.0, if on { input::BREW } else { 0 }));
@@ -1499,7 +1690,7 @@ mod tests {
 
     fn zero_after_boot(temp_c: f32, nominal_bar: f32) -> f32 {
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         for k in 0..60 {
             e.tick(&frame(&cfg, k, temp_c, nominal_bar, 0));
         }
@@ -1522,7 +1713,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         for k in 0..60 {
             e.tick(&frame(&cfg, k, 22.0, 0.2, 0));
         }
@@ -1543,7 +1734,7 @@ mod tests {
     fn probe_faults_raise_after_debounce() {
         let cfg = EngineConfig::default();
         let open = |fr: &mut SensorFrame| fr.tc_uv = fr.tc_uv.map(|_| 90_000);
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         run(&mut e, &cfg, &mut k, 1.0, 93.0, |_| {});
         assert!(e.temp_valid());
@@ -1558,7 +1749,7 @@ mod tests {
         assert_eq!(e.faults() & fault::TEMP_SENSOR, 0);
 
         // Reversed: the probe's rise above the board reads as a fall.
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         run(&mut e, &cfg, &mut k, 2.0, 93.0, |fr| fr.tc_uv = fr.tc_uv.map(|v| -v));
         assert_eq!(e.faults() & fault::TEMP_SENSOR, fault::PROBE_REVERSED);
@@ -1567,15 +1758,16 @@ mod tests {
     #[test]
     fn heater_fires_only_with_a_permit() {
         let mut h = heat::Heater::default();
-        // any fault, or no valid temperature: no permit, no heat, even at full demand
-        for (faults, valid) in [(fault::OVER_PRESSURE, true), (0, false)] {
+        // any fault, no valid temperature, or the relay not closed and settled: no heat, even at
+        // full demand
+        for (faults, valid, relay) in [(fault::OVER_PRESSURE, true, true), (0, false, true), (0, true, false)] {
             for _ in 0..10 {
-                assert_eq!(h.fire(heat::permit(faults, valid), 1.0), (false, 0.0));
+                assert_eq!(h.fire(heat::permit(faults, valid, relay), 1.0), (false, 0.0));
             }
         }
-        let (on, d) = h.fire(heat::permit(0, true), 1.0);
+        let (on, d) = h.fire(heat::permit(0, true, true), 1.0);
         assert!(on && d == 1.0);
-        assert_eq!(h.fire(heat::permit(0, true), f32::NAN), (false, 0.0));
+        assert_eq!(h.fire(heat::permit(0, true, true), f32::NAN), (false, 0.0));
     }
 
     #[test]
@@ -1587,14 +1779,14 @@ mod tests {
             *k += 1;
         };
         // a slow thermal climb from 2 to 8 bar over a minute: no fault
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         for i in 0..(60.0 * hz) as u32 {
             tick(&mut e, &mut k, 2.0 + 6.0 * i as f32 / (60.0 * hz));
         }
         assert_eq!(e.faults() & fault::PUMP_STUCK_ON, 0);
         // 3 -> 9 bar in a second with no stroke commanded
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         for _ in 0..(5.0 * hz) as u32 {
             tick(&mut e, &mut k, 3.0);
@@ -1604,7 +1796,7 @@ mod tests {
         }
         assert_ne!(e.faults() & fault::PUMP_STUCK_ON, 0);
         // already on the plateau (a triac that failed mid-shot): caught by the hold rule
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         for _ in 0..(4.0 * hz) as u32 {
             tick(&mut e, &mut k, 9.2);
@@ -1619,13 +1811,13 @@ mod tests {
     #[test]
     fn cold_boot_pressure_far_off_zero_is_a_sensor_fault() {
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         for k in 0..120 {
             e.tick(&frame(&cfg, k, 22.0, 1.6, 0));
         }
         assert_ne!(e.faults() & fault::PRESSURE_SENSOR, 0);
         // a hot restart (boiler still holding pressure) is not judged
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         for k in 0..120 {
             e.tick(&frame(&cfg, k, 90.0, 1.6, 0));
         }
@@ -1635,7 +1827,7 @@ mod tests {
     #[test]
     fn single_conversion_spikes_never_reach_the_reading() {
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         run(&mut e, &cfg, &mut k, 3.0, 93.0, |_| {});
         let before = e.temp.get();
@@ -1650,7 +1842,7 @@ mod tests {
     #[test]
     fn lost_adc_or_cold_junction_faults_and_recovers() {
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         run(&mut e, &cfg, &mut k, 2.0, 93.0, |_| {});
         assert_eq!(e.faults(), 0);
@@ -1682,7 +1874,7 @@ mod tests {
         // Leads shorted at the plug: 0 uV, i.e. the probe "is" at the board's 35 C forever. The
         // PID runs flat out and the energy balance must flag it.
         let cfg = EngineConfig::default();
-        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
         let mut k = 0;
         let hz = cfg.mains_hz as u32;
         for _ in 0..(300 * hz) {
@@ -1699,4 +1891,201 @@ mod tests {
         assert!(k / hz <= 90 + cfg.safety.heater_ineffective_s as u32 + 5, "caught after {} s", k / hz);
     }
 
+
+    // ---------------------------------------------------------------- v50 power / standby
+
+    /// Run `secs` of frames at a fixed temperature and inputs; returns the last frame's output.
+    fn run_for(e: &mut Engine, cfg: &EngineConfig, k: &mut u32, secs: f32, temp_c: f32, inputs: u8) -> ActuatorFrame {
+        let mut a = ActuatorFrame::default();
+        for _ in 0..((secs * cfg.mains_hz) as u32).max(1) {
+            a = e.tick(&frame(cfg, *k, temp_c, 0.0, inputs));
+            *k += 1;
+        }
+        a
+    }
+
+    fn assert_off(a: &ActuatorFrame, why: &str) {
+        assert!(!a.heater && !a.heater_enable && !a.pump && !a.valve, "output on: {why}");
+        assert_eq!(a.lamps, [false; 3], "lamp on: {why}");
+        assert_eq!(a.status.state, EngineState::Standby, "{why}");
+    }
+
+    #[test]
+    fn boots_into_standby_whatever_the_switches_say() {
+        // A power cut with every rocker left on: mains comes back and nothing may start.
+        let cfg = EngineConfig { ready_requires_heat_soak: false, ..Default::default() };
+        let all = input::POWER | input::BREW | input::STEAM;
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        // (hot to cold: a boiler warming in standby is a fault of its own, tested below)
+        for t in [cfg.brew_temp_c, cfg.brew_temp_c - 5.0, cfg.brew_temp_c - 10.0] {
+            for _ in 0..(cfg.mains_hz as u32 * 3) {
+                let a = e.tick(&frame(&cfg, k, t, 0.0, all));
+                k += 1;
+                assert_off(&a, "switches on at boot");
+            }
+        }
+        assert!(e.command(Command::StartBrew).is_err(), "start accepted in standby");
+        run_for(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c - 10.0, all);
+        // a start sent while off is not remembered for later
+        let a = run_for(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c - 10.0, 0);
+        assert_off(&a, "after the switches went off");
+    }
+
+    #[test]
+    fn latching_rocker_wakes_and_sleeps_and_the_relay_settles_and_opens_dry() {
+        let cfg = EngineConfig::default();
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        run_for(&mut e, &cfg, &mut k, 2.0, 25.0, 0);
+        // rocker on: the relay closes at once, the heater waits for it to settle (>= 35 ms)
+        let mut first_heat = None;
+        let mut relay_at = None;
+        for i in 0..30u32 {
+            let a = e.tick(&frame(&cfg, k, 25.0, 0.0, input::POWER));
+            k += 1;
+            if a.heater_enable && relay_at.is_none() {
+                relay_at = Some(i);
+            }
+            if a.heater {
+                assert!(a.heater_enable, "heater without its relay");
+                first_heat.get_or_insert(i);
+            }
+        }
+        let (r, h) = (relay_at.expect("relay never closed"), first_heat.expect("cold boiler never heated"));
+        assert!((h - r) as f32 / cfg.mains_hz >= RELAY_SETTLE_S as f32, "heater fired {} cycles after the relay", h - r);
+        // full demand on a cold boiler: the SSR fires every cycle. Rocker off: the SSR stops at
+        // once, the relay one cycle later (dry), then everything is off.
+        let a = e.tick(&frame(&cfg, k, 25.0, 0.0, input::POWER));
+        k += 1;
+        assert!(a.heater);
+        let a = e.tick(&frame(&cfg, k, 25.0, 0.0, 0));
+        k += 1;
+        assert!(!a.heater && a.heater_enable, "relay must outlast the SSR's last cycle by one");
+        let a = e.tick(&frame(&cfg, k, 25.0, 0.0, 0));
+        k += 1;
+        assert_off(&a, "rocker off");
+        // back on wakes again
+        let a = run_for(&mut e, &cfg, &mut k, 0.5, 25.0, input::POWER);
+        assert!(a.heater_enable && a.status.state == EngineState::Heating);
+    }
+
+    #[test]
+    fn a_heater_fault_opens_the_relay_at_once() {
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        let a = run_for(&mut e, &cfg, &mut k, 2.0, 25.0, 0);
+        assert!(a.heater && a.heater_enable);
+        // the probe lost (a heater-side fault: the temperature can't be seen any more)
+        let mut a = ActuatorFrame::default();
+        for _ in 0..(cfg.mains_hz as u32 * 5) {
+            let mut f = frame(&cfg, k, 25.0, 0.0, 0);
+            f.tc_uv = f.tc_uv.map(|_| 95_000); // open input: the 10M bias drives it to ~90 mV
+            a = e.tick(&f);
+            k += 1;
+            if a.status.faults & RELAY_FAULTS != 0 {
+                break;
+            }
+        }
+        assert!(a.status.faults & RELAY_FAULTS != 0, "no heater-side fault: {:#x}", a.status.faults);
+        assert!(!a.heater && !a.heater_enable, "relay still closed with fault {:#x}", a.status.faults);
+    }
+
+    #[test]
+    fn momentary_switch_press_wakes_hold_sleeps() {
+        let mut cfg = EngineConfig::default();
+        cfg.power.switch = PowerSwitch::Momentary;
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        run_for(&mut e, &cfg, &mut k, 2.0, 25.0, 0);
+        // a short press wakes
+        run_for(&mut e, &cfg, &mut k, 0.2, 25.0, input::POWER);
+        let a = run_for(&mut e, &cfg, &mut k, 1.0, 25.0, 0);
+        assert_eq!(a.status.state, EngineState::Heating);
+        // another short press while awake does nothing
+        run_for(&mut e, &cfg, &mut k, 0.5, 25.0, input::POWER);
+        let a = run_for(&mut e, &cfg, &mut k, 1.0, 25.0, 0);
+        assert_eq!(a.status.state, EngineState::Heating);
+        // held: off once the hold time has passed, and the release doesn't wake it again
+        let a = run_for(&mut e, &cfg, &mut k, cfg.power.momentary_hold_s + 0.1, 25.0, input::POWER);
+        assert_off(&a, "held press");
+        let a = run_for(&mut e, &cfg, &mut k, 1.0, 25.0, 0);
+        assert_off(&a, "after the release");
+    }
+
+    #[test]
+    fn idle_timeout_drops_to_standby_even_in_steam_mode() {
+        let mut cfg = EngineConfig { ready_requires_heat_soak: false, ..Default::default() };
+        cfg.power.auto_standby_min = 5.0;
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        let hot = cfg.steam_temp_c;
+        run_for(&mut e, &cfg, &mut k, 1.0, hot, 0);
+        run_for(&mut e, &cfg, &mut k, 1.0, hot, input::POWER);
+        // steam switch on and forgotten: still steaming at 4.5 min, asleep by 5 min
+        let a = run_for(&mut e, &cfg, &mut k, 270.0, hot, input::POWER | input::STEAM);
+        assert_eq!(a.status.state, EngineState::Steam);
+        assert!(a.status.standby_in_s > 0.0 && a.status.standby_in_s <= 31.0, "countdown {}", a.status.standby_in_s);
+        let a = run_for(&mut e, &cfg, &mut k, 31.0, hot, input::POWER | input::STEAM);
+        assert_off(&a, "idle timeout in steam mode");
+        // the rocker is still on: off and on again wakes it
+        run_for(&mut e, &cfg, &mut k, 0.5, hot, input::STEAM);
+        let a = run_for(&mut e, &cfg, &mut k, 0.5, hot, input::POWER | input::STEAM);
+        assert_eq!(a.status.state, EngineState::Steam);
+        // any switch moved restarts the countdown: 240 s, a steam blip, 120 s more is still awake
+        run_for(&mut e, &cfg, &mut k, 240.0, hot, input::POWER);
+        run_for(&mut e, &cfg, &mut k, 0.5, hot, input::POWER | input::STEAM);
+        let a = run_for(&mut e, &cfg, &mut k, 120.0, hot, input::POWER);
+        assert_ne!(a.status.state, EngineState::Standby, "a switch moving was activity");
+        let a = run_for(&mut e, &cfg, &mut k, 181.0, hot, input::POWER);
+        assert_off(&a, "5 min after the last switch");
+    }
+
+    #[test]
+    fn brew_rocker_in_standby_wakes_without_arming_a_shot() {
+        let cfg = EngineConfig { ready_requires_heat_soak: false, ..Default::default() };
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        run_for(&mut e, &cfg, &mut k, 2.0, cfg.brew_temp_c, 0);
+        // brew rocker on in standby, left on while the machine comes to temperature
+        let a = run_for(&mut e, &cfg, &mut k, 60.0, cfg.brew_temp_c, input::BREW);
+        assert!(a.status.state == EngineState::Ready || a.status.state == EngineState::Heating, "{:?}", a.status.state);
+        assert!(!a.pump && !a.valve, "the waking brew rocker started a shot");
+        // off and on again is a real brew request
+        run_for(&mut e, &cfg, &mut k, 0.5, cfg.brew_temp_c, 0);
+        let a = run_for(&mut e, &cfg, &mut k, 2.0, cfg.brew_temp_c, input::BREW);
+        assert_eq!(a.status.state, EngineState::Brewing);
+    }
+
+    #[test]
+    fn warming_in_standby_is_a_runaway() {
+        // heater SSR and relay both failed closed: the boiler warms with everything off
+        let cfg = EngineConfig::default();
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        run_for(&mut e, &cfg, &mut k, 5.0, 40.0, 0);
+        let mut t = 40.0;
+        let mut a = ActuatorFrame::default();
+        for _ in 0..60 {
+            t += 0.25;
+            a = run_for(&mut e, &cfg, &mut k, 1.0, t, 0);
+        }
+        assert!(a.status.faults & fault::TEMP_RUNAWAY != 0, "15 C rise in standby not flagged");
+        assert!(!a.heater && !a.heater_enable);
+    }
+
+    #[test]
+    fn api_wake_and_standby() {
+        let cfg = EngineConfig::default();
+        let mut e = Engine::new(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        run_for(&mut e, &cfg, &mut k, 2.0, 25.0, 0);
+        e.command(Command::Wake).unwrap();
+        let a = run_for(&mut e, &cfg, &mut k, 0.5, 25.0, 0);
+        assert!(a.heater_enable && a.status.state == EngineState::Heating);
+        e.command(Command::Standby).unwrap();
+        let a = run_for(&mut e, &cfg, &mut k, 0.5, 25.0, 0);
+        assert_off(&a, "API standby");
+    }
 }

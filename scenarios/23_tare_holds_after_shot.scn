@@ -1,6 +1,8 @@
 name "cup already holds flush water: shot weight stays tared after the shot"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 16min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 30s as warm: set puck.auto_fresh = 0
 at warm+1s: set cup.mass = 18

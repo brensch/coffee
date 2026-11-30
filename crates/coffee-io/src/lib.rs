@@ -35,8 +35,11 @@ pub mod input {
     pub const WATER: u8 = 1 << 2;
     /// A scale is connected and `scale_mg` is valid.
     pub const SCALE_OK: u8 = 1 << 3;
-    // Bit 4 was STANDBY (the power rocker as an input) until v35: the rocker now switches the
-    // machine's mains, the controller included, so a running board means the rocker is on.
+    /// Front-panel power switch contact closed (debounced). v50: the controller is always on (fed
+    /// upstream of the switch), so this is a request, not the supply: a latching rocker turned on,
+    /// or a momentary one pressed, wakes the machine; see `coffee_core::config::PowerSwitch`.
+    /// (Bit 4 was STANDBY, the inverse, until v35, and unused v35-v49.)
+    pub const POWER: u8 = 1 << 4;
 }
 
 /// One sample of the world: the cycle that just ended, reported at the tick that
@@ -71,8 +74,12 @@ pub struct SensorFrame {
 pub struct ActuatorFrame {
     /// Echo of the sensor frame's cycle this answers.
     pub cycle: u32,
-    /// Heater triac conducts for the whole cycle.
+    /// Heater SSR conducts for the whole cycle.
     pub heater: bool,
+    /// Heater-enable relay closed (v50): a second contact in series with the heater SSR, open in
+    /// Standby and on heater faults, so a heater SSR that fails shorted can't heat a machine nobody
+    /// is using. The engine only fires `heater` once this has been closed long enough to settle.
+    pub heater_enable: bool,
     /// Pump triac conducts for the cycle: exactly one stroke.
     pub pump: bool,
     /// 3-way solenoid energised (boiler connected to group).
@@ -97,11 +104,13 @@ pub enum EngineState {
     Steam = 5,
     HotWater = 6,
     Fault = 7,
-    // 8 was Standby until v35 (the power rocker is a mains switch again); from_u8(8) reads as Fault.
+    /// The controller runs but the machine is off: heater (and its enable relay), pump and valve
+    /// off. The boot state (v50, always-on wiring); left by the power switch or the API.
+    Standby = 8,
 }
 
 impl EngineState {
-    pub const ALL: [EngineState; 8] = [
+    pub const ALL: [EngineState; 9] = [
         EngineState::Boot,
         EngineState::Heating,
         EngineState::Ready,
@@ -110,6 +119,7 @@ impl EngineState {
         EngineState::Steam,
         EngineState::HotWater,
         EngineState::Fault,
+        EngineState::Standby,
     ];
 
     pub fn from_u8(v: u8) -> Self {
@@ -129,6 +139,7 @@ impl EngineState {
             EngineState::Steam => "steam",
             EngineState::HotWater => "hot_water",
             EngineState::Fault => "fault",
+            EngineState::Standby => "standby",
         }
     }
 
@@ -138,7 +149,7 @@ impl EngineState {
 }
 
 /// The machine's three front-panel lamps (replaced by LEDs): `[power, coffee, steam]`.
-/// - power: on whenever the controller runs (the power rocker switches its supply), fast blink on any fault;
+/// - power: on while the machine is awake, off in standby, fast blink on any fault (standby too);
 /// - coffee: slow blink while heating for a shot, solid when ready (and while brewing);
 /// - steam: in steam mode, slow blink until the boiler is within 3 C of the steam setpoint, then solid.
 pub fn panel_leds(state: EngineState, faults: u16, temp_c: f32, setpoint_c: f32, t_ms: u64) -> [bool; 3] {
@@ -148,6 +159,7 @@ pub fn panel_leds(state: EngineState, faults: u16, temp_c: f32, setpoint_c: f32,
         return [fast, false, false];
     }
     match state {
+        EngineState::Standby => [false, false, false],
         EngineState::Boot | EngineState::Heating => [true, slow, false],
         EngineState::Ready | EngineState::Brewing | EngineState::HotWater => [true, true, false],
         // Shot finished: the coffee lamp goes out until the rocker is turned back off.
@@ -241,4 +253,7 @@ pub struct EngineStatus {
     pub water_c: f32,
     /// Estimated group/portafilter temperature, deg C.
     pub group_c: f32,
+    /// Seconds left before the machine drops to standby with nothing happening (v50, always-on
+    /// wiring). NaN in standby, and while a shot or flush keeps it busy.
+    pub standby_in_s: f32,
 }

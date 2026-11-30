@@ -7,7 +7,7 @@
 
 use crate::{ActuatorFrame, EngineState, EngineStatus, SensorFrame};
 
-pub const PROTOCOL_VERSION: u16 = 4;   // v3: thermocouple + cold junction replace the NTC; v4: pressure ripple
+pub const PROTOCOL_VERSION: u16 = 5;   // v3: thermocouple + cold junction replace the NTC; v4: pressure ripple; v5: heater-enable relay, power input, standby countdown
 pub const MAX_FRAME: usize = 3 + 96;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +128,8 @@ pub fn encode(msg: &Message, out: &mut [u8]) -> usize {
         Message::Actuators(a) => {
             w.u32(a.cycle);
             w.u8((a.heater as u8) | (a.pump as u8) << 1 | (a.valve as u8) << 2
-                | (a.lamps[0] as u8) << 3 | (a.lamps[1] as u8) << 4 | (a.lamps[2] as u8) << 5);
+                | (a.lamps[0] as u8) << 3 | (a.lamps[1] as u8) << 4 | (a.lamps[2] as u8) << 5
+                | (a.heater_enable as u8) << 6);
             let s = &a.status;
             w.u8(s.state as u8);
             w.u16(s.faults);
@@ -148,6 +149,7 @@ pub fn encode(msg: &Message, out: &mut [u8]) -> usize {
                 s.heat_soak,
                 s.water_c,
                 s.group_c,
+                s.standby_in_s,
             ] {
                 w.f32(v);
             }
@@ -200,7 +202,7 @@ pub fn decode(buf: &[u8]) -> Result<(Message, usize), WireError> {
             let state = EngineState::from_u8(r.u8()?);
             let faults = r.u16()?;
             let phase = r.u8()?;
-            let mut f = [0f32; 14];
+            let mut f = [0f32; 15];
             for v in f.iter_mut() {
                 *v = r.f32()?;
             }
@@ -210,6 +212,7 @@ pub fn decode(buf: &[u8]) -> Result<(Message, usize), WireError> {
                 pump: flags & 2 != 0,
                 valve: flags & 4 != 0,
                 lamps: [flags & 8 != 0, flags & 16 != 0, flags & 32 != 0],
+                heater_enable: flags & 64 != 0,
                 status: EngineStatus {
                     state,
                     faults,
@@ -228,6 +231,7 @@ pub fn decode(buf: &[u8]) -> Result<(Message, usize), WireError> {
                     heat_soak: f[11],
                     water_c: f[12],
                     group_c: f[13],
+                    standby_in_s: f[14],
                 },
             })
         }
@@ -273,8 +277,10 @@ mod tests {
                 pump: false,
                 valve: true,
                 lamps: [true, false, true],
+                heater_enable: true,
                 status: EngineStatus {
                     state: EngineState::Brewing,
+                    standby_in_s: 3_599.5,
                     faults: 3,
                     phase: 2,
                     temp_c: 93.5,
@@ -294,6 +300,8 @@ mod tests {
                     assert_eq!(a.status.temp_c, b.status.temp_c);
                     assert!(b.status.target_flow_ml_s.is_nan());
                     assert_eq!(a.valve, b.valve);
+                    assert_eq!(a.heater_enable, b.heater_enable);
+                    assert_eq!(a.status.standby_in_s, b.status.standby_in_s);
                     assert_eq!(a.lamps, b.lamps);
                 }
                 (a, b) => assert_eq!(a, b),

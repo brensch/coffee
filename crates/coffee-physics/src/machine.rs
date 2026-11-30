@@ -96,6 +96,8 @@ pub enum TriacMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Actuators {
     pub heater: bool,
+    /// Heater-enable relay (v50), in series with the heater SSR.
+    pub heater_enable: bool,
     pub pump: bool,
     pub valve: bool,
 }
@@ -105,6 +107,8 @@ pub struct Faults {
     pub probe: ProbeMode,
     pub pressure: PsMode,
     pub heater_triac: TriacMode,
+    /// The heater-enable relay's contact (v50): welded shut (`StuckOn`) or never closing.
+    pub heater_relay: TriacMode,
     /// The on-board pump triac: shorted (strokes every cycle whatever the engine says) or open.
     pub pump_triac: TriacMode,
     pub element_open: bool,
@@ -121,6 +125,7 @@ impl Default for Faults {
             probe: ProbeMode::Ok,
             pressure: PsMode::Ok,
             heater_triac: TriacMode::Ok,
+            heater_relay: TriacMode::Ok,
             pump_triac: TriacMode::Ok,
             element_open: false,
             pump_airlock: false,
@@ -141,6 +146,8 @@ pub struct Machine {
     pub t: f64,
     pub cycle: u32,
     pub act: Actuators,
+    /// The front power switch's contact (v50: a request to the always-on controller).
+    pub switch_power: bool,
     pub switch_brew: bool,
     pub switch_steam: bool,
     pub switch_water: bool,
@@ -219,6 +226,7 @@ impl Machine {
             t: 0.0,
             cycle: 0,
             act: Actuators::default(),
+            switch_power: false,
             switch_brew: false,
             switch_steam: false,
             switch_water: false,
@@ -460,9 +468,14 @@ impl Machine {
         let n = self.cfg.sim.substeps.max(1);
         let dt = half / n as f64;
 
-        // The opto-triac conducts for whole cycles (fires at the zero crossing).
+        // The SSR conducts for whole cycles (fires at the zero crossing), in series with the
+        // heater-enable relay (v50).
         let triac_on = match self.faults.heater_triac {
             TriacMode::Ok => act.heater,
+            TriacMode::StuckOn => true,
+            TriacMode::StuckOff => false,
+        } && match self.faults.heater_relay {
+            TriacMode::Ok => act.heater_enable,
             TriacMode::StuckOn => true,
             TriacMode::StuckOff => false,
         };
@@ -822,6 +835,9 @@ impl Machine {
         self.ps_sum = (0.0, 0);
         self.update_scale();
         let mut inputs = 0;
+        if self.switch_power {
+            inputs |= input::POWER;
+        }
         if self.switch_brew {
             inputs |= input::BREW;
         }
@@ -875,11 +891,13 @@ impl Machine {
         ("heater.power", "W"),
         ("heater.energy", "kJ"),
         ("heater.on", "bool"),
+        ("heater_relay.closed", "bool"),
         ("pump.on", "bool"),
         ("valve.open", "bool"),
         ("thermostat.open", "bool"),
         ("fuse.blown", "bool"),
         ("mains.voltage", "V"),
+        ("switch.power", "bool"),
         ("switch.brew", "bool"),
         ("switch.steam", "bool"),
         ("switch.water", "bool"),
@@ -932,6 +950,12 @@ impl Machine {
             "thermostat.open" => b(self.thermostat_open),
             "fuse.blown" => b(self.fuse_blown),
             "mains.voltage" => self.cfg.mains.voltage_v,
+            "switch.power" => b(self.switch_power),
+            "heater_relay.closed" => b(match self.faults.heater_relay {
+                TriacMode::Ok => self.act.heater_enable,
+                TriacMode::StuckOn => true,
+                TriacMode::StuckOff => false,
+            }),
             "switch.brew" => b(self.switch_brew),
             "switch.steam" => b(self.switch_steam),
             "switch.water" => b(self.switch_water),
@@ -946,6 +970,7 @@ impl Machine {
     /// Runtime knobs and faults. Anything not listed here is treated as a model
     /// parameter path (see [`ModelConfig::set_path`]).
     pub const KNOBS: &'static [(&'static str, &'static str)] = &[
+        ("switch.power", "on|off"),
         ("switch.brew", "on|off"),
         ("switch.steam", "on|off"),
         ("switch.water", "on|off"),
@@ -962,6 +987,7 @@ impl Machine {
         ("probe.spike_uv", "spike size, uV (default 800, ~20 C)"),
         ("pressure_sensor.fault", "ok|disconnected|stuck"),
         ("heater_triac.fault", "ok|stuck_on|stuck_off"),
+        ("heater_relay.fault", "ok|stuck_on|stuck_off"),
         ("pump_triac.fault", "ok|stuck_on|stuck_off"),
         ("heater.element", "ok|open"),
         ("pump.fault", "ok|airlock"),
@@ -971,6 +997,7 @@ impl Machine {
     pub fn set(&mut self, path: &str, v: &Value) -> Result<()> {
         let on = || v.as_num().map(|x| x != 0.0);
         match path {
+            "switch.power" => self.switch_power = on()?,
             "switch.brew" => self.switch_brew = on()?,
             "switch.steam" => self.switch_steam = on()?,
             "switch.water" => self.switch_water = on()?,
@@ -1016,6 +1043,14 @@ impl Machine {
                     "stuck_on" => TriacMode::StuckOn,
                     "stuck_off" => TriacMode::StuckOff,
                     w => bail!("unknown heater_triac.fault `{w}`"),
+                }
+            }
+            "heater_relay.fault" => {
+                self.faults.heater_relay = match v.as_word().as_str() {
+                    "ok" | "none" => TriacMode::Ok,
+                    "stuck_on" => TriacMode::StuckOn,
+                    "stuck_off" => TriacMode::StuckOff,
+                    w => bail!("unknown heater_relay.fault `{w}`"),
                 }
             }
             "pump_triac.fault" => {

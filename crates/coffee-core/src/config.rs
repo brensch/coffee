@@ -41,6 +41,8 @@ pub struct EngineConfig {
     pub pressure_sensor: PressureSensorConfig,
     pub pump: PumpConfig,
     pub safety: SafetyConfig,
+    /// Front power switch and standby (v50: the controller is always on).
+    pub power: PowerConfig,
     /// Built-in drip-tray scale (two load cells, dual HX711). Read by the board firmware.
     pub scale: ScaleConfig,
     /// Scale + drip latency compensation: stop when weight + rate * lag >= target.
@@ -297,6 +299,54 @@ pub struct SafetyConfig {
     pub pump_stuck_hold_s: f32,
 }
 
+/// What kind of switch sits in the power position, wired to [`coffee_io::input::POWER`].
+///
+/// The controller is fed upstream of the switch (v50), so the switch never carries mains: it only
+/// asks the engine to wake or sleep. Either way the machine boots into Standby (a power cut never
+/// starts an unattended heat-up), and drops back to Standby after `auto_standby_min` of nothing
+/// happening.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerSwitch {
+    /// The stock latching rocker: turning it on wakes the machine, turning it off sends it to
+    /// Standby. After an auto-standby the rocker is still on, so it's turned off and on again to
+    /// wake (the power lamp being out says so).
+    #[default]
+    Latching,
+    /// A momentary (spring-return) switch or button: a press wakes the machine; held for
+    /// `momentary_hold_s` while awake, it sends it to Standby.
+    Momentary,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    pub switch: PowerSwitch,
+    /// Drop to Standby after this long with nothing happening: no shot, flush or hot water, no
+    /// switch moved, no command. Steam mode counts as idle, so a forgotten steam switch times out
+    /// too. Clamped to 5..=240 min: there's no "never".
+    pub auto_standby_min: f32,
+    /// In Standby the heater and its relay are off, so the boiler only cools. A rise this far
+    /// above the coolest reading since entering Standby means the element is powered anyway
+    /// (heater SSR and relay both failed closed): TEMP_RUNAWAY.
+    pub standby_rise_c: f32,
+    /// Momentary switch: how long a press while awake must be held to mean "off".
+    pub momentary_hold_s: f32,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self { switch: PowerSwitch::Latching, auto_standby_min: 60.0, standby_rise_c: 10.0, momentary_hold_s: 1.5 }
+    }
+}
+
+impl PowerConfig {
+    pub fn auto_standby_s(&self) -> f64 {
+        let m = if self.auto_standby_min.is_finite() { self.auto_standby_min } else { 60.0 };
+        m.clamp(5.0, 240.0) as f64 * 60.0
+    }
+}
+
 /// Drip-tray scale: two load cells, each on its own HX711 channel (gain 128). Weight =
 /// sum of (raw - zero) x mg_per_count. A 750 g, 1 mV/V cell reads ~2,860 counts/g at any HX711
 /// supply (the input range scales with it), so 0.35 mg/count is the uncalibrated default; the sign
@@ -381,6 +431,7 @@ impl Default for EngineConfig {
             pressure_sensor: PressureSensorConfig::default(),
             pump: PumpConfig::default(),
             safety: SafetyConfig::default(),
+            power: PowerConfig::default(),
             scale: ScaleConfig::default(),
             weight_lag_s: 0.8,
             hot_water_pump_duty: 0.6,

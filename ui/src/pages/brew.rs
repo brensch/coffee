@@ -351,27 +351,27 @@ pub fn BrewPage() -> impl IntoView {
 }
 
 /// Previous shots; clicking one opens it in History.
-/// The machine's front panel as it looks on the Gaggia: three latching rockers (power, coffee,
-/// steam), each with its lamp (now an LED the controller drives). The lamps show exactly what the
-/// board drives on its LED pins (telemetry `lamps`, sent on every edge). The power rocker switches
-/// the machine's mains, the controller included (v35), so whenever this page has data it is on; it
-/// isn't clickable. On the emulator the coffee and steam rockers are clickable: a click flips the
-/// emulated switch, which reaches the engine as the same debounced input the real rocker gives
-/// (coffee on = start a shot, off = stop it). On real hardware they only show the rockers' positions.
+/// The machine's front panel as it looks on the Gaggia: three rockers (power, coffee, steam), each
+/// with its lamp (now an LED the controller drives). The lamps show exactly what the board drives
+/// on its LED pins (telemetry `lamps`, sent on every edge). v50: the controller is always on and
+/// the power rocker is a request like the others (turned on = wake, off = standby); the On/Off
+/// button does the same over the API, so the machine can be warmed up from the phone. On the
+/// emulator all three rockers are clickable: a click flips the emulated switch, which reaches the
+/// engine as the same debounced input the real rocker gives. On real hardware they only show the
+/// rockers' positions.
 #[component]
 fn FrontPanel() -> impl IntoView {
     let s = store();
     let panel = move || {
         let t = s.tel.get();
         let (sw, lamps) = match t.as_ref() {
-            Some(t) => ([true, t.brew_switch, t.steam_switch], t.lamps),
+            Some(t) => ([t.power_switch, t.brew_switch, t.steam_switch], t.lamps),
             None => ([false; 3], [false; 3]),
         };
         let lab = s.lab_connected.get();
-        [("Power", ""), ("Coffee", "switch.brew"), ("Steam", "switch.steam")].into_iter().enumerate().map(|(i, (name, path))| {
+        [("Power", "switch.power"), ("Coffee", "switch.brew"), ("Steam", "switch.steam")].into_iter().enumerate().map(|(i, (name, path))| {
             let on = sw[i];
             let lit = lamps[i];
-            let lab = lab && !path.is_empty();   // the power rocker is the board's own supply: not a switch here
             let class = match (on, lab) {
                 (true, true) => "fp-rocker on click",
                 (true, false) => "fp-rocker on",
@@ -379,7 +379,6 @@ fn FrontPanel() -> impl IntoView {
                 (false, false) => "fp-rocker",
             };
             let title = match (on, lab) {
-                (_, false) if path.is_empty() => "on (it switches the machine, this controller included)",
                 (_, false) => if on { "switch on (the rocker on the machine)" } else { "switch off (the rocker on the machine)" },
                 (true, true) => "on: click to switch off",
                 (false, true) => "off: click to switch on",
@@ -396,12 +395,28 @@ fn FrontPanel() -> impl IntoView {
             }
         }).collect_view()
     };
+    // v50: on/off over the API, and when the machine will turn itself off.
+    let asleep = move || s.tel.with(|t| t.as_ref().is_none_or(|t| t.state == "standby"));
+    let countdown = move || {
+        s.tel.with(|t| match t.as_ref().and_then(|t| t.standby_in_s) {
+            Some(secs) if secs < 3600.0 * 4.0 => format!("turns itself off in {:.0} min", (secs / 60.0).ceil()),
+            _ => String::new(),
+        })
+    };
     view! {
         <div class="card">
             <h2>"Front panel"<span class="spacer"></span>
                 <span class="faint small">{move || if s.lab_connected.get() { "emulator: click a switch to flip it" } else { "switches and lamps on the machine" }}</span>
             </h2>
             <div class="fp">{panel}</div>
+            <div class="row">
+                {move || if asleep() {
+                    view! { <button class="btn primary" on:click=move |_| api::command(Command::Wake, "Warming up")>"Turn on"</button> }.into_any()
+                } else {
+                    view! { <button class="btn" on:click=move |_| api::command(Command::Standby, "Turned off")>"Turn off"</button> }.into_any()
+                }}
+                <span class="faint small">{countdown}</span>
+            </div>
         </div>
     }
 }

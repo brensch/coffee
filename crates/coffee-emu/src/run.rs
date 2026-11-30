@@ -92,6 +92,9 @@ pub fn run_file(path: &Path, opts: &RunOpts) -> Result<Report> {
         sim.m.cfg.mains.frequency_hz.round() as u8,
     )?;
     sim.engine_connected = true;
+    // Actions at 0 s set the scene the controller boots into (a rocker left on through a power
+    // cut is already closed in the first sensor frame, a position rather than a request).
+    runner.step(0.0, &mut sim)?;
     let mut next_trace = 0.0;
     loop {
         let s = sim.m.sensor_frame();
@@ -99,6 +102,7 @@ pub fn run_file(path: &Path, opts: &RunOpts) -> Result<Report> {
         sim.status = a.status;
         sim.m.step_cycle(Actuators {
             heater: a.heater,
+            heater_enable: a.heater_enable,
             pump: a.pump,
             valve: a.valve,
         });

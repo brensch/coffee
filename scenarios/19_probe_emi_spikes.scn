@@ -2,6 +2,8 @@ name "EMI bursts on the thermocouple reading are rejected"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 16min
 model thermocouple.noise_uv = 6
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 20s as warm: set probe.spikes = 0.03
 

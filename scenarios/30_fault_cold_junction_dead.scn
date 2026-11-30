@@ -1,6 +1,8 @@
 name "cold-junction sensor stops answering: no compensation, so no heat"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 12min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 20s as warm: set probe.fault = cj_dead
 at warm+60s: set probe.fault = ok

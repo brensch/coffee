@@ -31,7 +31,7 @@
 //! (lockstep wire protocol) and actuator frames go back; the machine pins stay
 //! off and there is no Wi-Fi (`bridge.rs`).
 //!
-//! # Pin map (controller v35-v39: mains section on the board, no power-rocker input)
+//! # Pin map (controller v50: always on, the power switch an input, a heater-enable relay)
 //!
 //! | Signal          | GPIO  | Notes                                                 |
 //! |-----------------|-------|-------------------------------------------------------|
@@ -40,19 +40,22 @@
 //! | I2C SDA / SCL   | 8 / 9 | MCP3421 0x68 (thermocouple, J5), TMP117 0x48 (cold junction); 4.7k pull-ups |
 //! | Valve           | 18    | push-pull, HIGH = on: AO3400A sinks the MOC3083 LED, triac Q6 |
 //! | Pump            | 19    | push-pull, HIGH = on: AO3400A sinks the MOC3083 LED, triac Q5 |
-//! | Heater          | 20    | push-pull, HIGH = on: AO3400A sinks the heater SSR input (J2) |
-//! | Brew switch     | 6     | dry contact to GND (J7.1), 10k pull-up + 1k series, low = closed |
-//! | Steam switch    | 7     | dry contact to GND (J7.2), 10k pull-up + 1k series, low = closed |
+//! | Heater          | 20    | push-pull, HIGH = on: AO3400A sinks the heater SSR input (J2.2) |
+//! | Heater enable   | 2     | push-pull, HIGH = on: AO3400A sinks the heater relay's coil (J2.3) |
+//! | Power switch    | 14    | dry contact to GND (J7.1), 10k pull-up + 1k series, low = closed |
+//! | Brew switch     | 6     | dry contact to GND (J7.2), 10k pull-up + 1k series, low = closed |
+//! | Steam switch    | 7     | dry contact to GND (J7.3), 10k pull-up + 1k series, low = closed |
 //! | Status LED      | 16    | U0TXD (also flickers with the ROM boot log)           |
-//! | Panel LEDs      | 21/22/23 | power / coffee / steam lamps (J7.4-6), 330R, high = on |
+//! | Panel LEDs      | 21/22/23 | power / coffee / steam lamps (J7.5-7), 330R, high = on |
 //! | Scale SCK       | 17    | U0RXD: dual HX711 clock (J10)                         |
 //! | Scale DOUT1/2   | 4/5   | HX711 data (J10); straps only SDIO edges              |
 //! | USB D- / D+     | 12/13 | native USB Serial/JTAG (flashing, console, log)       |
 //!
 //! Strapping pins 8 and 9 carry only the I2C bus: both idle high (pull-ups), the state the
 //! ROM wants for a normal boot, and GPIO9 is also the BOOT pad. GPIO4/5 (MTMS/MTDI) strap only
-//! the SDIO clock edges, so they read the scale. GPIO1, 2, 14 and 15 are unused (v35: the power
-//! rocker switches the machine's mains, this board included, so it isn't an input any more).
+//! the SDIO clock edges, so they read the scale. GPIO1 and 15 are unused. v50: the board is fed
+//! upstream of the power switch, which is an input again (GPIO14); the heater SSR has a relay in
+//! series (GPIO2), open in standby, so the board can turn the boiler off for good when idle.
 
 #![no_std]
 #![no_main]
@@ -147,6 +150,8 @@ mod machine {
                     valve: p.GPIO18,
                     pump: p.GPIO19,
                     heater: p.GPIO20,
+                    heater_enable: p.GPIO2,
+                    power: p.GPIO14,
                     brew: p.GPIO6,
                     steam: p.GPIO7,
                     led: p.GPIO16,

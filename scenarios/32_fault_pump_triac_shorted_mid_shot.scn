@@ -1,6 +1,8 @@
 name "pump triac fails shorted during a shot: caught when the shot ends"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 12min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 # Shorted while the engine is pumping anyway: nothing to see until the shot ends. Then the
 # pressure stays on the OPV plateau instead of falling: only a stroking pump holds it there.

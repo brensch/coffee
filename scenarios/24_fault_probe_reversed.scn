@@ -1,6 +1,8 @@
 name "thermocouple plugged in reversed: caught before brew heat"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 10min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 # Swapped wires from power-on: the probe's rise above the board reads as a fall, so the PID
 # heats harder. The EMF passes -1.5 mV (~37 C under the board) long before the boiler is hot.

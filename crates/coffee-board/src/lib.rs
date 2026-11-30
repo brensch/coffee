@@ -145,6 +145,18 @@ impl Debounce {
         }
     }
 
+    /// Starts from the switch's position at power-up instead of "open": a rocker that was on when
+    /// mains came back is a position, not a press (v50: the engine boots into standby and only a
+    /// switch *moving* wakes it).
+    pub const fn primed(need: u8, raw: bool) -> Self {
+        Self {
+            state: raw,
+            candidate: raw,
+            count: 0,
+            need,
+        }
+    }
+
     /// Feed this cycle's raw level (true = closed); returns the debounced state.
     pub fn update(&mut self, raw: bool) -> bool {
         if raw == self.state {
@@ -219,6 +231,8 @@ pub fn status_led(state: EngineState, faults: u16, t_ms: u64) -> bool {
         _ if faults != 0 => t_ms % 200 < 100,
         EngineState::Fault => t_ms % 200 < 100,
         EngineState::Boot | EngineState::Heating => t_ms % 1000 < 120,
+        // v50: a short blip every 3 s says the controller is alive while the machine is off
+        EngineState::Standby => t_ms % 3000 < 60,
         _ => true,
     }
 }
@@ -316,6 +330,9 @@ mod tests {
         assert!(d.update(true));
         assert!(d.update(false) && d.update(false));
         assert!(!d.update(false), "and three open it again");
+        // primed closed (a rocker on at power-up): closed from the first cycle, no edge to see
+        let mut d = Debounce::primed(3, true);
+        assert!(d.update(true) && d.update(true) && d.update(true));
     }
 
     #[test]

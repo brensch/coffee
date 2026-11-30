@@ -2,6 +2,8 @@ name "classic 9 bar shot from a warm machine"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 23min
 trace_every 50ms
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 # "Warm machine": portafilter heat-soaked too (Ready itself no longer waits for it).
 when engine.state == ready for 6min as warm: brew on

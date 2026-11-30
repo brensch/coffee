@@ -2,6 +2,8 @@ name "blind basket backflush: profile holds 9 bar, nothing reaches the cup"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 14min
 model puck.grind = 500
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 when engine.state == ready for 20s as warm: brew on
 at warm+18s: brew off

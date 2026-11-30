@@ -3,6 +3,8 @@ machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 2min
 # a transducer whose zero shifted after an over-pressure: every pressure it gives is 1.5 bar high
 model pressure_sensor.offset_bar = 1.5
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 expect eventually engine.faults has pressure_sensor by 2s
 expect always heater.power == 0 from 2s

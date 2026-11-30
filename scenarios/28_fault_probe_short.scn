@@ -1,6 +1,8 @@
 name "thermocouple leads shorted at the plug from power-on: heater-ineffective catches it"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 10min
+# v50: the controller is always on and boots into standby; the user turns the machine on.
+at 100ms: power on
 
 # Shorted at the plug, the EMF is 0: the "probe" reads the board's own temperature, a believable
 # room-temperature number from the first conversion, so no step or range check can see it. The PID
