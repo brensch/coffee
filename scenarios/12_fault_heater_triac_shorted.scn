@@ -1,18 +1,13 @@
-name "Heater SSR fails shorted: runaway flagged, the heater-enable relay cuts the element"
+name "Heater triac fails shorted: software flags runaway, hardware cutout holds"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 20min
 # v50: the controller is always on and boots into standby; the user turns the machine on.
 at 100ms: power on
 
 when engine.state == ready for 20s as warm: set heater_triac.fault = stuck_on
-when engine.faults has temp_runaway or engine.faults has over_temp as caught: mark "runaway caught"
 
 expect eventually engine.faults has temp_runaway or engine.faults has over_temp from warm by warm+120s
-# v50: the relay in series with the SSR opens on the fault, so the element goes cold
-# without waiting for the bimetal cutout (which stays as the last line, scenario 35).
-expect always heater_relay.closed == 0 from caught+0.1s
-expect always heater.power == 0 from caught+0.1s
-# Stored heat overshoots after the cut (peak ~130.2 C in this model): still well under the 145 C cutout.
-expect always boiler.temp < 135
-expect never thermostat.open == 1
+# Software cannot open a shorted triac; the bimetal cutout must cap the boiler.
+expect always boiler.temp < 175
+expect eventually thermostat.open == 1 from warm
 expect never fuse.blown == 1

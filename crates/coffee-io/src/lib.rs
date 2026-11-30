@@ -76,10 +76,6 @@ pub struct ActuatorFrame {
     pub cycle: u32,
     /// Heater SSR conducts for the whole cycle.
     pub heater: bool,
-    /// Heater-enable relay closed (v50): a second contact in series with the heater SSR, open in
-    /// Standby and on heater faults, so a heater SSR that fails shorted can't heat a machine nobody
-    /// is using. The engine only fires `heater` once this has been closed long enough to settle.
-    pub heater_enable: bool,
     /// Pump triac conducts for the cycle: exactly one stroke.
     pub pump: bool,
     /// 3-way solenoid energised (boiler connected to group).
@@ -104,8 +100,7 @@ pub enum EngineState {
     Steam = 5,
     HotWater = 6,
     Fault = 7,
-    /// The controller runs but the machine is off: heater (and its enable relay), pump and valve
-    /// off. The boot state (v50, always-on wiring); left by the power switch or the API.
+    /// The controller runs but the machine is off: heater, pump and valve off. The boot state (v50, always-on wiring); left by the power switch or the API.
     Standby = 8,
 }
 

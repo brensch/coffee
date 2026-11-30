@@ -29,7 +29,6 @@ mod tests {
         let mut m = Machine::new(ModelConfig::default(), 1);
         let on = Actuators {
             heater: true,
-            heater_enable: true,
             ..Default::default()
         };
         let mut t93 = None;
@@ -62,7 +61,6 @@ mod tests {
             pump: true,
             valve: true,
             heater: false,
-            heater_enable: false,
         };
         run(&mut m, 8.0, act);
         let p = m.p;
@@ -80,7 +78,6 @@ mod tests {
             pump: true,
             valve: true,
             heater: false,
-            heater_enable: false,
         };
         run(&mut m, 30.0, act);
         assert!(m.cup_g > 20.0 && m.cup_g < 90.0, "cup {}", m.cup_g);
@@ -107,7 +104,6 @@ mod tests {
         pump: true,
         valve: true,
         heater: false,
-        heater_enable: false,
     };
 
     #[test]
@@ -164,7 +160,6 @@ mod tests {
             60.0,
             Actuators {
                 heater: true,
-                heater_enable: true,
                 ..Default::default()
             },
         );
@@ -256,7 +251,6 @@ mod tests {
                 pump,
                 valve: true,
                 heater: false,
-                heater_enable: false,
             });
             if pump {
                 assert!(

@@ -10,11 +10,9 @@ when engine.state == standby from warm2 as slept: mark "auto standby"
 expect eventually engine.state == ready by 10min
 expect always engine.state == standby from warm+0.1s until warm+65s
 expect always heater.power == 0 from warm+0.1s until warm+65s
-expect always heater_relay.closed == 0 from warm+0.1s until warm+65s
 # steam forgotten: still steaming at 59 min, off by 60 min (+ a tick)
 expect at warm2+59min: engine.state == steam
 expect eventually engine.state == standby from warm2+59min by warm2+3601s
 expect always heater.power == 0 from slept+0.1s
-expect always heater_relay.closed == 0 from slept+0.1s
 # the boiler only cools from there
 expect at slept+30min: boiler.temp < 100

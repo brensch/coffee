@@ -61,8 +61,6 @@ pub struct Pins {
     pub valve: peripherals::GPIO18<'static>,
     pub pump: peripherals::GPIO19<'static>,
     pub heater: peripherals::GPIO20<'static>,
-    /// v50: heater-enable relay coil driver (J2.3), HIGH = closed.
-    pub heater_enable: peripherals::GPIO2<'static>,
     /// v50: power switch (J7.1), dry contact to GND.
     pub power: peripherals::GPIO14<'static>,
     pub brew: peripherals::GPIO6<'static>,
@@ -91,7 +89,6 @@ pub async fn run(p: Pins, mut node: NodeT) {
     let mut valve = Output::new(p.valve, Level::Low, OutputConfig::default());
     let mut pump = Output::new(p.pump, Level::Low, OutputConfig::default());
     let mut heater = Output::new(p.heater, Level::Low, OutputConfig::default());
-    let mut heater_enable = Output::new(p.heater_enable, Level::Low, OutputConfig::default());
     let mut led = Output::new(p.led, Level::Low, OutputConfig::default());
     let brew_sw = Input::new(p.brew, InputConfig::default().with_pull(Pull::Up));
     let steam_sw = Input::new(p.steam, InputConfig::default().with_pull(Pull::Up));
@@ -212,9 +209,6 @@ pub async fn run(p: Pins, mut node: NodeT) {
         let a = node.tick(&s);
         // Applied now, for cycle k+1: each zero-cross SSR switches at its next zero
         // crossing, so a load raised here conducts for one whole cycle.
-        // The relay first: the engine only raises `heater` once the relay has been closed and
-        // settled, and keeps the relay one cycle past the heater's last (it never switches load).
-        heater_enable.set_level(a.heater_enable.into());
         heater.set_level(a.heater.into());
         pump.set_level(a.pump.into());
         valve.set_level(a.valve.into());

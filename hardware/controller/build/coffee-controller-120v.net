@@ -2,7 +2,7 @@
   (version "D")
   (design
     (source "controller.py")
-    (date "11/30/2026 01:32 AM")
+    (date "11/30/2026 02:15 AM")
     (tool "SKiDL (3.0.0)")
     (sheet
       (number 1)
@@ -503,29 +503,6 @@
         (tstamps "/"))
       (tstamps "1a9e4bd4-e545-516e-b242-8c610b08a9c0"))
     (comp
-      (ref "D9")
-      (value "B5819W")
-      (description "Schottky 1 A 40 V")
-      (footprint "Diode_SMD:D_SOD-123")
-      (fields
-        (field
-          (name "Description") "Schottky 1 A 40 V")
-        (field
-          (name "Footprint") "Diode_SMD:D_SOD-123")
-        (field
-          (name "Datasheet"))
-        (field
-          (name "SKiDL Tag") "D9")
-        (field
-          (name "SKiDL Line") "controller.py:52"))
-      (libsource
-        (lib "NO_LIB")
-        (part "B5819W"))
-      (sheetpath
-        (names "/")
-        (tstamps "/"))
-      (tstamps "181fe9e3-f81b-577a-9310-97d1057a1413"))
-    (comp
       (ref "F1")
       (value "2A T")
       (description "Fuse, 2 A slow-blow, 250 VAC, 50 A breaking")
@@ -665,7 +642,7 @@
       (tstamps "c696e197-08ba-5e86-ad8c-c4837b8e8574"))
     (comp
       (ref "J2")
-      (value "Heater SSR + relay")
+      (value "Heater SSR")
       (description "JST_GH_4_SMD")
       (footprint "Connector_JST:JST_GH_SM04B-GHS-TB_1x04-1MP_P1.25mm_Horizontal")
       (fields
@@ -870,29 +847,6 @@
         (names "/")
         (tstamps "/"))
       (tstamps "fc2a17e0-9b04-5028-8d2e-9de8184e1c9f"))
-    (comp
-      (ref "Q4")
-      (value "AO3400A")
-      (description "N-MOSFET 30 V 5.7 A, 48 mOhm at 2.5 V gate")
-      (footprint "Package_TO_SOT_SMD:SOT-23")
-      (fields
-        (field
-          (name "Description") "N-MOSFET 30 V 5.7 A, 48 mOhm at 2.5 V gate")
-        (field
-          (name "Footprint") "Package_TO_SOT_SMD:SOT-23")
-        (field
-          (name "Datasheet"))
-        (field
-          (name "SKiDL Tag") "Q4")
-        (field
-          (name "SKiDL Line") "controller.py:52"))
-      (libsource
-        (lib "NO_LIB")
-        (part "AO3400A"))
-      (sheetpath
-        (names "/")
-        (tstamps "/"))
-      (tstamps "cc4e8343-4c03-5917-9689-4aee76b32c2b"))
     (comp
       (ref "Q5")
       (value "T435-600B")
@@ -1860,29 +1814,6 @@
         (tstamps "/"))
       (tstamps "380e2b43-9216-5117-9f41-94795d9c3e8a"))
     (comp
-      (ref "R7")
-      (value "3.3k")
-      (description "Resistor")
-      (footprint "Resistor_SMD:R_0603_1608Metric")
-      (fields
-        (field
-          (name "Description") "Resistor")
-        (field
-          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
-        (field
-          (name "Datasheet"))
-        (field
-          (name "SKiDL Tag") "R7")
-        (field
-          (name "SKiDL Line") "controller.py:52"))
-      (libsource
-        (lib "NO_LIB")
-        (part "R"))
-      (sheetpath
-        (names "/")
-        (tstamps "/"))
-      (tstamps "45fbc468-780f-56f4-b6ba-53310b6a0e74"))
-    (comp
       (ref "TP1")
       (value "BOOT")
       (description "Bare test pad")
@@ -2126,10 +2057,6 @@
         (pintype "PASSIVE"))
       (node
         (ref "D2")
-        (pin "1")
-        (pintype "PASSIVE"))
-      (node
-        (ref "D9")
         (pin "1")
         (pintype "PASSIVE"))
       (node
@@ -2385,10 +2312,6 @@
         (pin "2")
         (pintype "PASSIVE"))
       (node
-        (ref "Q4")
-        (pin "2")
-        (pintype "PASSIVE"))
-      (node
         (ref "R13")
         (pin "2")
         (pintype "PASSIVE"))
@@ -2422,10 +2345,6 @@
         (pintype "PASSIVE"))
       (node
         (ref "R6")
-        (pin "2")
-        (pintype "PASSIVE"))
-      (node
-        (ref "R7")
         (pin "2")
         (pintype "PASSIVE"))
       (node
@@ -2570,38 +2489,6 @@
         (pintype "PASSIVE")))
     (net
       (code 12)
-      (name "HEATER_EN_CMD")
-      (class "Default")
-      (node
-        (ref "Q4")
-        (pin "1")
-        (pintype "PASSIVE"))
-      (node
-        (ref "R7")
-        (pin "1")
-        (pintype "PASSIVE"))
-      (node
-        (ref "U4")
-        (pin "5")
-        (pintype "BIDIRECTIONAL")))
-    (net
-      (code 13)
-      (name "HEATER_EN_OUT")
-      (class "Default")
-      (node
-        (ref "D9")
-        (pin "2")
-        (pintype "PASSIVE"))
-      (node
-        (ref "J2")
-        (pin "3")
-        (pintype "PASSIVE"))
-      (node
-        (ref "Q4")
-        (pin "3")
-        (pintype "PASSIVE")))
-    (net
-      (code 14)
       (name "HEATER_OUT")
       (class "Default")
       (node
@@ -2613,7 +2500,7 @@
         (pin "3")
         (pintype "PASSIVE")))
     (net
-      (code 15)
+      (code 13)
       (name "I2C_SCL")
       (class "Default")
       (node
@@ -2637,7 +2524,7 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 16)
+      (code 14)
       (name "I2C_SDA")
       (class "Default")
       (node
@@ -2657,7 +2544,7 @@
         (pin "6")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 17)
+      (code 15)
       (name "LED_COFFEE")
       (class "Default")
       (node
@@ -2669,7 +2556,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 18)
+      (code 16)
       (name "LED_COFFEE_IO")
       (class "Default")
       (node
@@ -2685,7 +2572,7 @@
         (pin "28")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 19)
+      (code 17)
       (name "LED_COFFEE_IO_IND")
       (class "Default")
       (node
@@ -2697,7 +2584,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 20)
+      (code 18)
       (name "LED_PWR")
       (class "Default")
       (node
@@ -2709,7 +2596,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 21)
+      (code 19)
       (name "LED_PWR_IO")
       (class "Default")
       (node
@@ -2725,7 +2612,7 @@
         (pin "27")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 22)
+      (code 20)
       (name "LED_PWR_IO_IND")
       (class "Default")
       (node
@@ -2737,7 +2624,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 23)
+      (code 21)
       (name "LED_STEAM")
       (class "Default")
       (node
@@ -2749,7 +2636,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 24)
+      (code 22)
       (name "LED_STEAM_IO")
       (class "Default")
       (node
@@ -2765,7 +2652,7 @@
         (pin "29")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 25)
+      (code 23)
       (name "LED_STEAM_IO_IND")
       (class "Default")
       (node
@@ -2777,7 +2664,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 26)
+      (code 24)
       (name "PUMP_CMD")
       (class "Default")
       (node
@@ -2797,7 +2684,7 @@
         (pin "25")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 27)
+      (code 25)
       (name "PUMP_CMD_IND")
       (class "Default")
       (node
@@ -2809,7 +2696,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 28)
+      (code 26)
       (name "PUMP_G")
       (class "Default")
       (node
@@ -2821,7 +2708,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 29)
+      (code 27)
       (name "PUMP_LED_A")
       (class "Default")
       (node
@@ -2833,7 +2720,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 30)
+      (code 28)
       (name "PUMP_O6")
       (class "Default")
       (node
@@ -2845,7 +2732,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 31)
+      (code 29)
       (name "PUMP_OUT")
       (class "Default")
       (node
@@ -2857,7 +2744,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 32)
+      (code 30)
       (name "PUMP_SNUB")
       (class "Default")
       (node
@@ -2869,7 +2756,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 33)
+      (code 31)
       (name "PUMP_SW")
       (class "Default")
       (node
@@ -2889,7 +2776,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 34)
+      (code 32)
       (name "P_ADC")
       (class "Default")
       (node
@@ -2909,7 +2796,7 @@
         (pin "12")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 35)
+      (code 33)
       (name "P_SIG")
       (class "Default")
       (node
@@ -2921,7 +2808,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 36)
+      (code 34)
       (name "SCALE_DOUT1")
       (class "Default")
       (node
@@ -2933,7 +2820,7 @@
         (pin "9")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 37)
+      (code 35)
       (name "SCALE_DOUT2")
       (class "Default")
       (node
@@ -2945,7 +2832,7 @@
         (pin "10")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 38)
+      (code 36)
       (name "SCALE_SCK")
       (class "Default")
       (node
@@ -2961,7 +2848,7 @@
         (pin "30")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 39)
+      (code 37)
       (name "STATUS")
       (class "Default")
       (node
@@ -2973,7 +2860,7 @@
         (pin "31")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 40)
+      (code 38)
       (name "STATUS_A")
       (class "Default")
       (node
@@ -2985,7 +2872,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 41)
+      (code 39)
       (name "SW_BREW")
       (class "Default")
       (node
@@ -3001,7 +2888,7 @@
         (pin "15")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 42)
+      (code 40)
       (name "SW_BREW_IN")
       (class "Default")
       (node
@@ -3013,7 +2900,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 43)
+      (code 41)
       (name "SW_POWER")
       (class "Default")
       (node
@@ -3029,7 +2916,7 @@
         (pin "19")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 44)
+      (code 42)
       (name "SW_POWER_IN")
       (class "Default")
       (node
@@ -3041,7 +2928,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 45)
+      (code 43)
       (name "SW_STEAM")
       (class "Default")
       (node
@@ -3057,7 +2944,7 @@
         (pin "16")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 46)
+      (code 44)
       (name "SW_STEAM_IN")
       (class "Default")
       (node
@@ -3069,7 +2956,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 47)
+      (code 45)
       (name "TC_INN")
       (class "Default")
       (node
@@ -3085,7 +2972,7 @@
         (pin "6")
         (pintype "INPUT")))
     (net
-      (code 48)
+      (code 46)
       (name "TC_INP")
       (class "Default")
       (node
@@ -3101,7 +2988,7 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 49)
+      (code 47)
       (name "TC_P")
       (class "Default")
       (node
@@ -3117,7 +3004,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 50)
+      (code 48)
       (name "USB_D+")
       (class "Default")
       (node
@@ -3133,7 +3020,7 @@
         (pin "18")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 51)
+      (code 49)
       (name "USB_D-")
       (class "Default")
       (node
@@ -3149,7 +3036,7 @@
         (pin "17")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 52)
+      (code 50)
       (name "V5_SNS")
       (class "Default")
       (node
@@ -3169,7 +3056,7 @@
         (pin "6")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 53)
+      (code 51)
       (name "VALVE_CMD")
       (class "Default")
       (node
@@ -3189,7 +3076,7 @@
         (pin "24")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 54)
+      (code 52)
       (name "VALVE_CMD_IND")
       (class "Default")
       (node
@@ -3201,7 +3088,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 55)
+      (code 53)
       (name "VALVE_G")
       (class "Default")
       (node
@@ -3217,7 +3104,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 56)
+      (code 54)
       (name "VALVE_LED_A")
       (class "Default")
       (node
@@ -3229,7 +3116,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 57)
+      (code 55)
       (name "VALVE_O6")
       (class "Default")
       (node
@@ -3241,7 +3128,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 58)
+      (code 56)
       (name "VALVE_OUT")
       (class "Default")
       (node
@@ -3253,7 +3140,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 59)
+      (code 57)
       (name "VALVE_SNUB")
       (class "Default")
       (node
@@ -3265,7 +3152,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 60)
+      (code 58)
       (name "VALVE_SW")
       (class "Default")
       (node
@@ -3285,7 +3172,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 61)
+      (code 59)
       (name "VBUS")
       (class "Default")
       (node

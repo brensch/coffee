@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""coffee controller board v50 (v49 plus always-on: power-switch input on a 7-pin front panel, heater-enable relay driver on J2.3): schematic as code (SKiDL).
+"""coffee controller board v50 (v49 plus always-on: the power switch is an input again, on a 7-pin front panel): schematic as code (SKiDL).
 
 The small loads' mains are on this board (v32+), behind a 7 mm isolation band:
 - four 6.3 mm spades (N, L, P, 3), a 2 A fuse and a Mean Well IRM-10-5 that powers the board;
 - the pump and the 3-way valve, each switched by a zero-cross opto-triac (MOC3083) and a triac;
-- the heater (11 A) stays on an external zero-cross SSR, driven low-side from J2, with an external
-  heater-enable relay in series whose coil is driven from J2.3 (v50: the board is fed upstream of the
-  power switch and is always on, so it, not the switch, turns the boiler off).
+- the heater (11 A) stays on an external zero-cross SSR, driven low-side from J2.
+v50: the board is fed upstream of the power switch and is always on, so it, not the switch, turns the
+machine off (the switch is an input on J7.1).
 An ESP32-C6 (external-antenna module) reads a K-type thermocouple (MCP3421 + TMP117 on I2C), the
 pressure transducer, the front switches and the scale.
 Everything is SMD on one side except the IRM and the spades, from JLCPCB's basic library where one exists. Notes and
@@ -337,35 +337,23 @@ u_mcu["IO13"] += dp
 # - PUMP, VALVE: the LED of that channel's zero-cross opto-triac driver (MAINS section), from +5V
 #   through R47/R48. The indicator LEDs D6-D8 sit on the gate lines (lit while the board drives them).
 # GPIO order on the module edge (IO18, IO19, IO20) = valve, pump, heater.
-# v32 J2 (4-pin GH, the only 4-pin socket): 1 = +5V (SSR 3 +), 2 = heater OUT (SSR 4 -).
-# v50: 3 = heater-enable relay coil, low side (coil + on J2.1): the relay sits beside the SSR in the
-# heater's live, so one lead serves both. 4 empty.
-j_out = part(JST4, "J2", "Heater SSR + relay", mpn="JST SM04B-GHS-TB",
-             notes="1=+5V (SSR 3 +, relay coil +) 2=heater OUT (SSR 4 -) 3=relay coil - 4=unused")
+# v32 J2 (4-pin GH, the only 4-pin socket): 1 = +5V (SSR 3 +), 2 = heater OUT (SSR 4 -), 3-4 empty.
+j_out = part(JST4, "J2", "Heater SSR", mpn="JST SM04B-GHS-TB",
+             notes="1=+5V (to SSR 3 +) 2=heater OUT (to SSR 4 -) 3-4=unused (4 pins only for a unique size)")
 j_out[1] += v5
+j_out[3] += NC
 j_out[4] += NC
-for name, gpio, qref, rpd in (("HEATER", "IO20", "Q1", "R4"), ("PUMP", "IO19", "Q2", "R5"), ("VALVE", "IO18", "Q3", "R6"),
-                               ("HEATER_EN", "IO2", "Q4", "R7")):
+for name, gpio, qref, rpd in (("HEATER", "IO20", "Q1", "R4"), ("PUMP", "IO19", "Q2", "R5"), ("VALVE", "IO18", "Q3", "R6")):
     cmd, out = Net(f"{name}_CMD"), (Net.get(f"{name}_OUT") or Net(f"{name}_OUT"))
     u_mcu[gpio] += cmd
     r = part(R, rpd, "3.3k", notes="Gate pull-down: holds the gate < 0.5 V against a weak internal pull-up at reset (sim)")
     r[1, 2] += cmd, gnd
     q = part(NMOS, qref, "AO3400A", mpn="AO3400A",
-             notes=f"{name} output: sinks " + {"HEATER": "the external heater SSR input (7-15 mA)",
-                                               "HEATER_EN": "the heater-enable relay coil (TE T9AS1D22-5: 5 V, 1 W D-code coil, ~200 mA)"}.get(
-                 name, "the opto-triac LED (~9 mA)"))
+             notes=f"{name} output: sinks " + ("the external heater SSR input (7-15 mA)" if name == "HEATER" else "the opto-triac LED (~9 mA)"))
     q["G"] += cmd
     q["S"] += gnd
     q["D"] += out
 j_out[2] += Net.get("HEATER_OUT")
-j_out[3] += Net.get("HEATER_EN_OUT")
-# v50: the relay coil's flyback diode, at the connector (the coil sits at the end of the ~30 cm lead,
-# so the diode clamps the lead too). B5819W: 1 A, 40 V, against ~200 mA of coil current. It slows the
-# release a little; the engine opens the relay only after the SSR has stopped (it never breaks load
-# in normal use), so that costs nothing.
-d = part(SCHOTTKY, "D9", "B5819W", mpn="B5819W SL", notes="heater-enable relay coil flyback (J2.3 -> +5V)")
-d["A"] += Net.get("HEATER_EN_OUT")
-d["K"] += v5
 
 # Thermocouple (v31): ungrounded K-type, M4 thread, screwed into the brew-thermostat hole (Gaggiuino's
 # probe). Its two wires clamp into J5, a screw terminal (v38; was a GH 2-pin). TC- is the board's ground reference (the
@@ -493,7 +481,7 @@ r[1, 2] += u_mcu["RXD0"], gnd      # the GPIO side of SCK (Net("SCALE_SCK") here
 # Rail sense: the transducer is ratiometric to +5V but the ADC measures absolute volts, so the firmware
 # divides by the measured rail (the IRM module's output drifts with load and temperature). v32: the 3V3
 # sense is gone (it served the thermistor; the thermocouple ADC has its own reference, the C6 its own
-# brownout detector). GPIO2 drives the heater-enable relay (v50).
+# brownout detector), GPIO2 is spare.
 for net, rail, gpio, rt_, rb_, vt, cref in (("V5_SNS", v5, "IO3", "R24", "R25", "20k", "C11"),):
     sns = Net(net)
     r = part(R, rt_, vt, notes=f"{net} divider top")
@@ -505,6 +493,7 @@ for net, rail, gpio, rt_, rb_, vt, cref in (("V5_SNS", v5, "IO3", "R24", "R25", 
     u_mcu[gpio] += sns
 
 u_mcu["IO15"] += NC
+u_mcu["IO2"] += NC    # v32: spare (the 3V3 rail sense is gone)
 u_mcu["IO1"] += NC    # v31: the thermistor input is gone (thermocouple on I2C); spare ADC1 pin
 # v35: no mounting holes. The IRM sits on the underside and drops into a pocket in the printed housing,
 # which locates the board; the housing's floor under the mains half takes the receptacles' push force.
@@ -516,7 +505,7 @@ def nets():
 
 
 FIRMWARE_PINS = {"IO0": "P_ADC", "IO3": "V5_SNS", "IO18": "VALVE_CMD", "IO19": "PUMP_CMD", "IO20": "HEATER_CMD",
-                 "IO2": "HEATER_EN_CMD", "IO14": "SW_POWER", "IO6": "SW_BREW", "IO7": "SW_STEAM", "IO23": "LED_STEAM_IO", "IO12": "USB_D-", "IO13": "USB_D+",
+                 "IO14": "SW_POWER", "IO6": "SW_BREW", "IO7": "SW_STEAM", "IO23": "LED_STEAM_IO", "IO12": "USB_D-", "IO13": "USB_D+",
                  "IO21": "LED_PWR_IO", "IO22": "LED_COFFEE_IO", "TXD0": "STATUS", "RXD0": "SCALE_SCK",
                  "IO4": "SCALE_DOUT1", "IO5": "SCALE_DOUT2",
                  "IO8": "I2C_SDA", "IO9": "I2C_SCL"}

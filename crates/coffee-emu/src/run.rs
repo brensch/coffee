@@ -102,7 +102,6 @@ pub fn run_file(path: &Path, opts: &RunOpts) -> Result<Report> {
         sim.status = a.status;
         sim.m.step_cycle(Actuators {
             heater: a.heater,
-            heater_enable: a.heater_enable,
             pump: a.pump,
             valve: a.valve,
         });

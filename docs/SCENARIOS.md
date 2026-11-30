@@ -94,7 +94,6 @@ expect never engine.state == fault until warm+19s
   switch.steam                 on|off
   switch.water                 on|off
   switch.power                 on|off   (v50: the power rocker, a request to the always-on controller; `power on|off`)
-  heater_relay.fault           ok|stuck_on|stuck_off   (v50: the heater-enable relay's contact)
   wand.open                    on|off
   portafilter.attached         on|off
   puck.present                 on|off

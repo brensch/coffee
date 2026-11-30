@@ -82,9 +82,6 @@ pub struct Telemetry {
     pub heater: bool,
     pub pump: bool,
     pub valve: bool,
-    /// v50: the heater-enable relay (closed while the machine is on and no heater fault).
-    #[serde(default)]
-    pub heater_enable: bool,
     /// v50: the front power switch's contact (a request to the always-on controller).
     #[serde(default)]
     pub power_switch: bool,
@@ -137,7 +134,6 @@ impl Telemetry {
             heater: a.heater,
             pump: a.pump,
             valve: a.valve,
-            heater_enable: a.heater_enable,
             power_switch: inputs & coffee_io::input::POWER != 0,
             brew_switch: inputs & coffee_io::input::BREW != 0,
             steam_switch: inputs & coffee_io::input::STEAM != 0,
@@ -182,7 +178,7 @@ pub enum Command {
     },
     /// Turn the machine on (v50: the controller is always on; this is the power switch's wake).
     Wake,
-    /// Turn the machine off: heater, its relay, pump and valve off. Ends a shot in progress.
+    /// Turn the machine off: heater, pump and valve off. Ends a shot in progress.
     Standby,
 }
 

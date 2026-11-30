@@ -29,7 +29,6 @@ fn main() -> ! {
     let _valve = Output::new(p.GPIO18, Level::Low, OutputConfig::default());
     let _pump = Output::new(p.GPIO19, Level::Low, OutputConfig::default());
     let _heater = Output::new(p.GPIO20, Level::Low, OutputConfig::default());
-    let _heater_enable = Output::new(p.GPIO2, Level::Low, OutputConfig::default());   // v50 relay
     let mut led = Output::new(p.GPIO16, Level::Low, OutputConfig::default());   // status LED (v24)
     let mut usb = UsbSerialJtag::new(p.USB_DEVICE);
 

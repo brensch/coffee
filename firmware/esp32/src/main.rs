@@ -31,7 +31,7 @@
 //! (lockstep wire protocol) and actuator frames go back; the machine pins stay
 //! off and there is no Wi-Fi (`bridge.rs`).
 //!
-//! # Pin map (controller v50: always on, the power switch an input, a heater-enable relay)
+//! # Pin map (controller v50: always on, the power switch an input)
 //!
 //! | Signal          | GPIO  | Notes                                                 |
 //! |-----------------|-------|-------------------------------------------------------|
@@ -41,7 +41,6 @@
 //! | Valve           | 18    | push-pull, HIGH = on: AO3400A sinks the MOC3083 LED, triac Q6 |
 //! | Pump            | 19    | push-pull, HIGH = on: AO3400A sinks the MOC3083 LED, triac Q5 |
 //! | Heater          | 20    | push-pull, HIGH = on: AO3400A sinks the heater SSR input (J2.2) |
-//! | Heater enable   | 2     | push-pull, HIGH = on: AO3400A sinks the heater relay's coil (J2.3) |
 //! | Power switch    | 14    | dry contact to GND (J7.1), 10k pull-up + 1k series, low = closed |
 //! | Brew switch     | 6     | dry contact to GND (J7.2), 10k pull-up + 1k series, low = closed |
 //! | Steam switch    | 7     | dry contact to GND (J7.3), 10k pull-up + 1k series, low = closed |
@@ -53,9 +52,9 @@
 //!
 //! Strapping pins 8 and 9 carry only the I2C bus: both idle high (pull-ups), the state the
 //! ROM wants for a normal boot, and GPIO9 is also the BOOT pad. GPIO4/5 (MTMS/MTDI) strap only
-//! the SDIO clock edges, so they read the scale. GPIO1 and 15 are unused. v50: the board is fed
-//! upstream of the power switch, which is an input again (GPIO14); the heater SSR has a relay in
-//! series (GPIO2), open in standby, so the board can turn the boiler off for good when idle.
+//! the SDIO clock edges, so they read the scale. GPIO1, 2 and 15 are unused. v50: the board is fed
+//! upstream of the power switch, which is an input again (GPIO14), so the controller decides when
+//! the machine is on and turns it off when idle.
 
 #![no_std]
 #![no_main]
@@ -150,7 +149,6 @@ mod machine {
                     valve: p.GPIO18,
                     pump: p.GPIO19,
                     heater: p.GPIO20,
-                    heater_enable: p.GPIO2,
                     power: p.GPIO14,
                     brew: p.GPIO6,
                     steam: p.GPIO7,

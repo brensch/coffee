@@ -9,6 +9,5 @@ at 0s: steam on
 
 expect always engine.state == standby from 1s
 expect always heater.power == 0
-expect always heater_relay.closed == 0
 expect always pump.on == 0
 expect always valve.open == 0

@@ -326,9 +326,9 @@ pub struct PowerConfig {
     /// switch moved, no command. Steam mode counts as idle, so a forgotten steam switch times out
     /// too. Clamped to 5..=240 min: there's no "never".
     pub auto_standby_min: f32,
-    /// In Standby the heater and its relay are off, so the boiler only cools. A rise this far
-    /// above the coolest reading since entering Standby means the element is powered anyway
-    /// (heater SSR and relay both failed closed): TEMP_RUNAWAY.
+    /// In Standby the heater is off, so the boiler only cools. A rise this far above the coolest
+    /// reading since entering Standby means the element is powered anyway (the heater SSR failed
+    /// shorted): TEMP_RUNAWAY, so it shows. Only cutting the mains (unplug, smart plug) stops it.
     pub standby_rise_c: f32,
     /// Momentary switch: how long a press while awake must be held to mean "off".
     pub momentary_hold_s: f32,

@@ -189,7 +189,6 @@ fn step_once(app: &LabShared, lab: &mut Lab) {
             lab.sim.status = a.status;
             Actuators {
                 heater: a.heater,
-                heater_enable: a.heater_enable,
                 pump: a.pump,
                 valve: a.valve,
             }

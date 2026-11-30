@@ -80,10 +80,6 @@ pub fn load_log(path: &Path, dec: &Decoder) -> Result<Vec<Row>> {
             t: (s.t_us - t0) as f64 * 1e-6,
             act: Actuators {
                 heater: o.heater,
-                // .clog keeps one heater bit: the SSR only fires with the relay closed and
-                // settled, so a logged heater cycle had its relay closed (replay can't see
-                // the relay's idle closed time, which doesn't heat anything).
-                heater_enable: o.heater,
                 pump: o.pump,
                 valve: o.valve,
             },
@@ -338,7 +334,6 @@ mod tests {
                 t,
                 act: Actuators {
                     heater,
-                    heater_enable: heater,
                     pump: false,
                     valve: false,
                 },
@@ -397,7 +392,6 @@ mod tests {
                 t: i as f64 * dt,
                 act: Actuators {
                     heater: i as f64 * dt < 70.0,
-                    heater_enable: i as f64 * dt < 70.0,
                     pump: false,
                     valve: false,
                 },

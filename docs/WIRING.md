@@ -1,4 +1,4 @@
-# Wiring: v50 board in its holder + heater SSR and heater-enable relay (US Gaggia Classic Pro, 120 V)
+# Wiring: v50 board in its holder + heater SSR (US Gaggia Classic Pro, 120 V)
 
 ![wiring diagram](wiring.svg)
 
@@ -6,21 +6,23 @@ This replaces INSTALL.md §5. **The board carries mains for the small loads only
 tabs (along its top edge) take live and neutral in and switch the pump and the 3-way valve with on-board
 triacs; its own certified supply (Mean Well IRM-10-5) makes the 5 V. It sits in the printed holder
 (hardware/holder/README.md): mains wires leave straight out under its roof, low-voltage leads out of the bottom. The 11 A heater stays on the external SSR on the
-rear panel, driven from the board's J2, with a heater-enable relay in series that the board also drives from J2.
+rear panel, driven from the board's J2.
 
 **v50: always on.** The power rocker no longer carries mains: its two mains pairs are joined, so the board
 (and through it the pump, valve and heater) is fed whenever the machine is plugged in, and the rocker becomes
 a low-voltage switch the controller reads (J7.1). The controller decides when the machine is on: it boots
 into standby, the rocker turns it on and off, and it turns itself off after an hour of nothing happening.
-In standby the relay holds the heater circuit open, so a heater SSR that failed shorted still can't heat an
-idle machine. **Unplugging is now the only way to make the machine dead.** Parts and links are in [BUY.md](BUY.md). INSTALL.md §4
+**Unplugging is now the only way to make the machine dead**, so plug it into a **smart plug**: that's the
+emergency off from anywhere. If the heater SSR ever fails shorted, the controller sees the boiler warming in
+standby and raises a fault (power lamp fast-blinking, UI), but it can't stop it; the steam thermostat caps the
+boiler at ~145 °C until the smart plug (or you) cuts the mains. Parts and links are in [BUY.md](BUY.md). INSTALL.md §4
 (sensors, plumbing) and §6–§7 still apply. *(The diagram above still shows the v30 module layout.)*
 
 > ⚠️ **Mains voltage.** Work with the machine unplugged, and cooled if it has been on. Photograph
 > the stock wiring before you touch it. The thermal fuse and steam thermostat stay in series with
 > the heater: they're the protection that doesn't depend on software. **The board's top half (spades,
 > fuse, triacs, the supply's AC end, and their solder joints on the back) is live whenever the machine
-> is plugged in, whatever the power rocker says (v50)**, and so are the heater SSR and relay terminals: it lives in its holder behind the cover, never against
+> is plugged in, whatever the power rocker says (v50)**, and so are the heater SSR's terminals: it lives in its holder behind the cover, never against
 > the chassis, and you never touch it plugged in. If you aren't comfortable with mains wiring, have this checked by an electrician before
 > first power-on.
 
@@ -77,7 +79,7 @@ idle machine. **Unplugging is now the only way to make the machine dead.** Parts
      **WAGO 221-412** and **white to white** in another (BUY.md #21: UL 486C 20 A / 600 V, 24–12 AWG). Tie
      the two connectors down away from the boiler, with the levers closed.
    - Everything downstream of the rocker (C.4, S.5, the brew-thermostat wires) is now live whenever the
-     machine is plugged in. The controller and the heater-enable relay turn it on and off.
+     machine is plugged in. The controller turns it on and off; the smart plug is the emergency cut.
    - The rocker's **pole A (pins 4, 5)** is now a dry contact: **pin 4 to J7.1 (POWER)**, **pin 5 to the J7.4
      GND tail**. Its neon (the on/off lamp) is replaced by the power LED in step 9.
    - A **momentary** rocker of the same size works too (set `power.switch = "momentary"` in the config: a press
@@ -97,13 +99,12 @@ are labelled on the silkscreen: **3, P, L, N** left to right along its top edge.
 
 | # | From | To | Ends | Notes |
 |---|---|---|---|---|
-| M1 | C.4 brown (female receptacle, ex brew switch) | board **J13 L** | its own receptacle | Live, switched by the power rocker. Feeds the board's 2 A fuse, then the supply, pump and valve triacs |
+| M1 | C.4 brown (female receptacle, ex brew switch) | board **J13 L** | its own receptacle | Live (v50: always, while plugged in). Feeds the board's 2 A fuse, then the supply, pump and valve triacs |
 | M2 | S.5 white (female receptacle, ex steam switch) | board **J12 N** | its own receptacle | Neutral, for the on-board supply only |
 | M3 | board **J14 P** | pump live tab (where grey PMP.B was) | female / female | The pump's other wire (white) stays as it is |
 | M4 | grey PMP.B free end (the valve live, step 6) | board **J15 3** | its own receptacle | The valve neutral stays as it is |
-| M5 | brew-thermostat wire 1 (the one that reads live, check 3c) | heater-enable relay **COM** (0.250" QC) | its own receptacle | v50: the relay opens the heater's live in standby |
-| M5b | relay **NO** (0.250" QC) | heater SSR **1/L1** | insulated receptacle / fork, new 18 AWG | |
-| M6 | brew-thermostat wire 2 (female) | heater SSR **2/T1** | male spade / fork | The SSR and relay together replace the thermostat |
+| M5 | brew-thermostat wire 1 (white, female) | heater SSR **1/L1** | male spade / fork | The SSR replaces the thermostat |
+| M6 | brew-thermostat wire 2 (black, female) | heater SSR **2/T1** | male spade / fork | |
 | M7 | rocker black (ex pin 4) + brown (ex pin 5) | each other | WAGO 221-412 | v50: live no longer switched by the rocker |
 | M8 | rocker white (ex pin 1) + white (ex pin 2) | each other | WAGO 221-412 | v50: neutral no longer switched |
 | — | pump white, valve neutral, steam thermostat, thermal fuse, heater, earth | unchanged | — | Don't touch |
@@ -114,10 +115,6 @@ Mechanical:
   straight onto the board's spades, then put the cover on (its spring finger holds the board flat) and lock it with the two
   bars that slide across (a small cable tie through each bar's groove). The four mains wires leave straight out under the roof, away from the low-voltage
   leads below. The board never touches the chassis.
-- **Heater-enable relay (TE T9AS1D22-5):** beside the SSR. **OPEN ITEM, don't build yet:** this part is a
-  PCB-mount relay (no flange) whose contact pins underneath are live; it needs a printed insulating
-  housing that covers those pins and the coil joints and screws to the panel. That housing isn't designed
-  yet. The coil's two PCB pins take the J2 lead's wires (soldered, heat-shrunk).
 - **Heater SSR:** flat on the inside of the rear panel at the ventilation slots, two M4 bolts with nuts and washers through the slots (or cable ties through them); its factory thermal pad against the panel. Clip its clear terminal cover on.
 - **Joints on the brew-thermostat wires (M5/M6):** pull them away from the boiler before tying them down; tape or heat-shrink any bare metal.
 - **Parked switch wires:** insulate each freed end (tape or heat-shrink) and tie it back; GaggiMate notes some machines have monoblock connectors whose receptacles come out bare.
@@ -143,9 +140,8 @@ alloy to the same alloy.
 
 | Board pin | Signal | Goes to | Notes |
 |---|---|---|---|
-| J2.1 | +5 V | heater SSR **3 (+)** and the relay coil's **+** pin | One wire spliced to both. Pin 4 stays empty |
+| J2.1 | +5 V | heater SSR **3 (+)** | 4-pin housing, two contacts: pins 3–4 stay empty |
 | J2.2 | heater OUT (pulled low = on) | heater SSR **4 (−)** | |
-| J2.3 | relay coil OUT (pulled low = closed) | the relay coil's **−** pin | v50. ~200 mA; the flyback diode is on the board |
 | J7.1 | POWER | power rocker **pin 4** | v50. Female spade on the lead's far end |
 | J7.2 | BREW | brew switch, terminal **C.1** | |
 | J7.3 | STEAM | steam switch, terminal **S.4** | |
@@ -168,10 +164,8 @@ alloy to the same alloy.
 
 1. **Supply input:** across the board's **J13 L** and **J12 N** tabs, expect a high reading (the IRM module's input, several kΩ or more), not a short.
 2. **Heater SSR open:** the 1/L1–2/T1 load terminals read open or very high on the Ω range.
-3. **Heater circuit intact:** (still unplugged; v50: the rocker position no longer matters) temporarily short the two brew-thermostat wires (SSR and relay out of circuit). From C.4 through the heater to neutral you should now read the heater's ~10 Ω. Remove the short afterwards. If it reads open, a parked wire (e.g. S.4) was part of the heater path. Stop and re-check against GaggiMate's diagram before going further.
+3. **Heater circuit intact:** (still unplugged; v50: the rocker position no longer matters) temporarily short the two brew-thermostat wires (SSR out of circuit). From C.4 through the heater to neutral you should now read the heater's ~10 Ω. Remove the short afterwards. If it reads open, a parked wire (e.g. S.4) was part of the heater path. Stop and re-check against GaggiMate's diagram before going further.
 3b. **Steam thermostat in series with the SSR:** with the short from check 3 still on (reading ~10 Ω), unplug **one** steam-thermostat lead: the reading must go **open**. If it stays at ~10 Ω, **stop**: the steam thermostat isn't in the SSR's heater path, so don't power on until it is. Plug it back and confirm ~10 Ω again. This proves the 145 °C thermostat still guards the heater path the SSR switches.
-3c. **Which brew-thermostat wire is live (v50, for M5):** with the short off, the plug's **narrow blade (live)** reads continuity to one brew-thermostat wire, and the **wide blade (neutral)** reads ~10 Ω (through the heater) to the other. The one with continuity to live goes to the relay's COM. If neither reads continuity to live, stop: check 3 and step 8 first.
-3d. **Relay open unpowered:** relay COM to NO reads open.
 4. **Triacs open:** **J13 L** to **J14 P** reads about **51 kΩ** (R54, the pump bleeder; this also proves the fuse is intact), and **J13 L** to **J15 3** reads open (the snubbers are 100 Ω in series with 22 nF: open at DC). A low reading on either means a shorted triac.
 4a. **Pump and valve still connected after the switch wires were parked** (step 7), measured to S.5 with the power switch ON:
    - board **J14 P** through the pump reads its coil. The Ulka has a diode in series, so use diode mode or try both lead polarities before calling it open;
@@ -179,8 +173,7 @@ alloy to the same alloy.
    An open reading means a parked wire was part of that path. **Look** that the pump's thermal fuse is back in its clip if the plumbing step took it out (a loose fuse still conducts).
 5. **Isolation:** no continuity from any of the board's four spade tabs (or any mains wire) to:
    - any pin of J2, J5, J6, J7, J10, or the USB-C shell;
-   - the switch dry contacts (the power rocker's pins 4/5 included) and the heater SSR's input terminals (3, 4);
-   - the relay's coil pins (v50: the coil-to-contact insulation is 2500 Vrms per TE's datasheet; this checks the wiring, not the part).
+   - the switch dry contacts (the power rocker's pins 4/5 included) and the heater SSR's input terminals (3, 4).
    No continuity from any mains wire or spade to the chassis.
 6. **Earth:** touch the meter leads together first and subtract that reading. Chassis to the plug's earth pin < 0.5 Ω, and **the heater SSR's metal base** to the earth pin < 0.5 Ω (through its M4 bolts: scrape paint under them if it reads high).
 7. **Switches:** J7.1–J7.4 closes with the power rocker on; J7.2–J7.4 with brew pressed; J7.3–J7.4 with steam pressed (J7.4 is GND).
@@ -191,6 +184,6 @@ alloy to the same alloy.
 ## First power-on
 
 Follow INSTALL.md §6:
-1. The board boots from its own supply as soon as the machine is plugged in, and runs its power-on self-test (each output in turn). It then sits in **standby** whatever the rockers say (v50): power lamp dark, the status LED blipping every 3 s, the power meter near zero. Turn the power rocker on (off then on, if it was left on) and it heats: you hear the relay click, the UI shows the heater on and the power meter reads ~1.37 kW. Rocker off: the heater stops, then the relay clicks open.
+1. The board boots from its own supply as soon as the machine is plugged in, and runs its power-on self-test (each output in turn). It then sits in **standby** whatever the rockers say (v50): power lamp dark, the status LED blipping every 3 s, the power meter near zero. Turn the power rocker on (off then on, if it was left on) and it heats: the UI shows the heater on and the power meter reads ~1.37 kW. Rocker off: the heater stops. Check the smart plug cuts it too.
 2. A flush (UI or `coffee flush`) runs the pump and opens the valve together: you hear the pump and see water at the group. There is no heater-only or pump-only command.
 3. Listen for pump hum while the pump is "off". The valve channel leaks about 1 mA through its snubber and the pump channel about 3.4 mA (snubber plus R54), far below what moves the pump; a hum means something is bypassing the triac (the firmware's stroke detector flags it too).
