@@ -47,17 +47,19 @@ coffee-emu capture --port /dev/ttyACM0 --out real.clog   # record its log
 coffee flash --bridge && coffee-emu serve --engine-serial /dev/ttyACM0   # hardware-in-the-loop
 ```
 
-## Hardware: the v45 controller board
+## Hardware: the v50 controller board
 
 One 71.2 × 77 mm board, the Gaggiuino split done carefully, in a printed holder that sticks to the
 side panel with magnets (hardware/holder). The pump, the 3-way valve and the board's own
-supply are switched on the board, behind a 7 mm milled isolation band (7.83 mm minimum, verified on the
-copper). The 11 A heater stays on a factory SSR on the rear panel. It carries:
+supply are switched on the board, behind a 7 mm milled isolation band (7.84 mm minimum, verified on the
+copper). The 11 A heater stays on a factory SSR on the rear panel, with a heater-enable relay in series.
+**Always on (v50):** the board is fed upstream of the power rocker, which becomes an input; the machine boots
+off, the rocker turns it on, and it turns itself off after an hour of nothing happening. It carries:
 - **Mains half:** four 6.3 mm spades (N, L, P, 3), a 2 A fuse, a certified Mean Well IRM-10-5, and two
   zero-cross opto-triac channels (T435 pump, T410 valve) with X2-rated snubbers;
 - an ESP32-C6-MINI-1U (105 °C rated, W.FL / MHF III antenna connector);
 - a K-type thermocouple front end (MCP3421 18-bit ADC + TMP117 cold junction), plus pressure, front-panel
-  (three switches in, three LEDs out) and drip-tray scale inputs;
+  (three switches in, three LEDs out), heater-relay driver and drip-tray scale inputs;
 - **latching JST GH sockets, each lead a unique size**, so no lead fits another's socket (checked on every
   build: docs/SWAP-SAFETY.md), and a screw terminal for the thermocouple;
 - mains spades along the top edge, low-voltage plugs along the bottom: the two bundles leave in opposite
@@ -67,7 +69,7 @@ copper). The 11 A heater stays on a factory SSR on the rear panel. It carries:
 
 | Item | What | Notes |
 |---|---|---|
-| Board | v45 controller, assembled by JLCPCB (full, nothing to solder; or SMD-only plus 6 parts to solder) | `hardware/controller` generates everything: schematic, PCB, DRC, isolation check, fab and JLC files. See [docs/CIRCUIT.md](docs/CIRCUIT.md). |
+| Board | v50 controller, assembled by JLCPCB (full, nothing to solder; or SMD-only plus 6 parts to solder) | `hardware/controller` generates everything: schematic, PCB, DRC, isolation check, fab and JLC files. See [docs/CIRCUIT.md](docs/CIRCUIT.md). |
 | Boiler temperature | K-type M4 screw-in thermocouple (Gaggiuino's) | NIST type-K conversion with cold-junction compensation in firmware. Two-point calibration. |
 | Pressure | Transducer 0–1.2 MPa, 5 V, 0.5–4.5 V, G1/4 (Gaggiuino's) + [GaggiMate plumbing kit](https://shop.gaggimate.eu/products/gaggimate-plumbing-kit) | |
 | Antenna | 2.4 GHz, W.FL (MHF III) pigtail, ≤ 2.33 dBi | Outside the steel case. |

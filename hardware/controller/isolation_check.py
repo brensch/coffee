@@ -54,7 +54,7 @@ def shapes():
                     sg = poly_segs(ps)
                     out.append((p.GetNetname(), L, fp.GetReference(), sg, 0.0, f"{fp.GetReference()}.{p.GetNumber()}", bb_of(sg, 0)))
     for t in b.GetTracks():
-        r = mm(t.GetWidth()) / 2
+        r = mm(t.GetWidth(pcbnew.F_Cu) if t.Type() == pcbnew.PCB_VIA_T and pcbnew.Version()[0] >= "9" else t.GetWidth()) / 2
         for L in LAYERS:
             if t.IsOnLayer(L):
                 if t.Type() == pcbnew.PCB_VIA_T:

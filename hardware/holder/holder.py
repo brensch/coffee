@@ -14,7 +14,7 @@ end, a groove at the other for a small cable tie.
     ~/opt/holder-venv/bin/python holder.py   # -> out/holder_frame.stl, holder_cover.stl, holder_bars.stl (+ .step), checks
 
 Frame (mm): X = board x, Y up (Y = BOARD_H - board y; board bottom edge at Y = 0), Z off the panel (board back face at ZB).
-Board inputs: _court/_tht/_parts/_mains_pads_v45.json from hardware/controller/versions/v45-closed-top.
+Board inputs: _court/_tht/_parts/_mains_pads_v50.json from hardware/controller/versions/v50-always-on (export_board.py).
 """
 import json, os, sys
 import numpy as np
@@ -22,7 +22,7 @@ from build123d import Box, Cylinder, Pos, Rot, Plane, Polygon, extrude, export_s
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out"); os.makedirs(OUT, exist_ok=True)
-VER = "v45"
+VER = os.environ.get("HOLDER_VER", "v50")   # v50: inputs from export_board.py (KiCad 9)
 
 BOARD_W, BOARD_H, BOARD_T = 71.2, 77.0, 1.6
 BACK_T = 4.5                                 # back plate; the pin-tail pockets leave 1.2 mm of it toward the steel

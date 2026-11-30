@@ -1,11 +1,11 @@
 # Install plan
 
-The plan from a clean PC to coffee, for the **v45 controller board** (CIRCUIT.md) in its printed holder (hardware/holder), which switches the
+The plan from a clean PC to coffee, for the **v50 controller board** (CIRCUIT.md) in its printed holder (hardware/holder), which switches the
 pump and the 3-way valve itself and powers itself from mains, plus the external heater SSR (BUY.md,
 WIRING.md). The machine is a US 120 V Gaggia Classic Pro.
 
 > ⚠️ **Mains voltage, on the board too.** The board's top half (the spades, fuse, the IRM module's AC end,
-> triacs and snubbers) is at 120 V whenever the machine is plugged in with the power rocker on, on both
+> triacs and snubbers) is at 120 V whenever the machine is plugged in (v50: whatever the power rocker says), on both
 > sides of the board. So are the heater
 > SSR and the machine's own wiring. Work only with the machine unplugged and, after it's been on, cooled.
 > The board lives in its printed holder, never loose and never against the steel. The stock steam
@@ -36,17 +36,17 @@ WIRING.md). The machine is a US 120 V Gaggia Classic Pro.
    cd hardware/controller
    .venv/bin/python controller.py         # schematic + design checks + mis-plug check -> build/
    python3 sim/run.py                     # circuit simulations (79 checks)
-   source ~/opt/kienv.sh
-   PLACE_JSON=plan.json FASTROUTE=… python3 ext_route.py fastroute 120   # place, route, DRC, gerbers
+   source ~/opt/kienv.sh                  # KICAD7_FOOTPRINT_DIR, FASTROUTE (layout.py runs on KiCad 7 or 8+)
+   python3 plan_v50_make.py && BUILD_DIR=build/v50 PLACE_JSON=plan_v50.json python3 ext_route.py fastroute 300
    python3 isolation_check.py build/coffee-controller-120v.kicad_pcb     # mains-to-SELV >= 6 mm
    python3 jlc.py && python3 jlc.py --tht hand    # full-assembly and SMD-only order files
    python3 cost.py                        # price both
    ```
 2. **Files to upload** (in `build/`), one of two sets:
-   - **Full assembly (recommended):** `coffee-v49-gerbers.zip`, `coffee-v49-bom.csv`, `coffee-v49-cpl.csv`.
+   - **Full assembly (recommended):** `coffee-v50-gerbers.zip`, `coffee-v50-bom.csv`, `coffee-v50-cpl.csv`.
      JLC solders everything, the six through-hole parts included (the IRM, the four spades and the thermocouple terminal).
-   - **SMD only:** the same gerbers, plus `coffee-v49-smd-bom.csv` and `coffee-v49-smd-cpl.csv`. Then you
-     solder the parts in `coffee-v49-smd-hand-solder.csv` (the IRM-10-5, four TE 63824-1 tabs and the
+   - **SMD only:** the same gerbers, plus `coffee-v50-smd-bom.csv` and `coffee-v50-smd-cpl.csv`. Then you
+     solder the parts in `coffee-v50-smd-hand-solder.csv` (the IRM-10-5, four TE 63824-1 tabs and the
      thermocouple screw terminal, which you buy from LCSC). Each mains joint must be a full, shiny fillet. Trim the leads to 1.5 mm or less
      on the underside, then clean off the flux.
    - About $184 vs $173 for 5 boards (CIRCUIT.md, "Ordering").

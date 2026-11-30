@@ -1,0 +1,87 @@
+    0.000 INFO  fastroute 0.1.14
+    0.000 INFO  live viewer: http://127.0.0.1:57103
+    0.001 INFO  parsed 'build/v50/coffee-controller-120v.dsn' in 0.5 ms: 2 layers, 87 components, 61 nets, 0 wires
+    0.005 INFO  net class 'M1': no neck-down
+    0.005 INFO  net class 'M2': no neck-down
+    0.005 INFO  net class 'M3': no neck-down
+    0.005 INFO  net class 'FINE': no neck-down
+    0.006 WARN  Board has 20 pre-existing clearance violation(s) in the loaded design (20 unfixable).
+    0.006 INFO  built board in 5.0 ms: 1025 items (296 pins, 4 vias, 0 traces)
+    0.006 INFO  threads: autorouting passes run on router.autorouter.max_threads threads (1 = sequential); the optimizer uses router.optimizer.max_threads
+    0.006 INFO  optimizer mode: Parallel { threads: 15 }, board time limits: WallClock, stage wall clock limits: enabled
+    0.006 INFO  Pipeline thread limits: autorouter.max_threads=15, optimizer.max_threads=15.
+    0.342 INFO  Fanout pass #1 completed in 0.34 seconds with 218 SMD pins fanouted, 0 not routed, 0 insert errors, +68 extra vias (0 SMD pins still to check in pass, ripup costs=100).
+    0.485 INFO  Fanout pass #2 completed in 0.14 seconds with 43 SMD pins fanouted, 0 not routed, 0 insert errors, +22 extra vias (0 SMD pins still to check in pass, ripup costs=200).
+    0.542 INFO  Fanout pass #3 completed in 0.06 seconds with 16 SMD pins fanouted, 0 not routed, 0 insert errors, +2 extra vias (0 SMD pins still to check in pass, ripup costs=300).
+    0.596 INFO  Fanout pass #4 completed in 0.05 seconds with 14 SMD pins fanouted, 0 not routed, 0 insert errors, +0 extra vias (0 SMD pins still to check in pass, ripup costs=400).
+    0.596 INFO  Fanout stopped after 4 passes: the last pass only re-fanned 14 pins of the previous pass.
+    0.596 INFO  Fanout stage completed: 4 passes, completed in 0.59 seconds.
+    0.602 INFO  checkpoint: best board so far (76 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    0.602 INFO  Auto-routing stage started with baseline score 517.85 for 76 unrouted items.
+    1.181 INFO  Auto-routing pass #1 was completed in 0.58 seconds with score 897.00 (16 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 79, failed 0, ripped 23).
+    1.182 INFO  checkpoint: best board so far (16 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    1.893 INFO  Auto-routing pass #2 was completed in 0.71 seconds with score 953.87 (7 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 16, failed 2, ripped 10).
+    1.894 INFO  checkpoint: best board so far (7 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    2.276 INFO  Auto-routing pass #3 was completed in 0.38 seconds with score 972.83 (4 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 7, failed 0, ripped 5).
+    2.277 INFO  checkpoint: best board so far (4 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    2.588 INFO  Auto-routing pass #4 was completed in 0.31 seconds with score 972.83 (4 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 4, failed 1, ripped 10).
+    2.968 INFO  Auto-routing pass #5 was completed in 0.38 seconds with score 991.79 (1 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 4, failed 1, ripped 4).
+    2.969 INFO  checkpoint: best board so far (1 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    3.042 INFO  Auto-routing pass #6 was completed in 0.07 seconds with score 991.79 (1 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 1, failed 0, ripped 1).
+    3.513 INFO  Auto-routing pass #7 was completed in 0.47 seconds with score 985.47 (2 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 1, failed 1, ripped 3).
+    3.835 INFO  Auto-routing pass #8 was completed in 0.32 seconds with score 991.79 (1 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 2, failed 1, ripped 3).
+    3.951 INFO  Auto-routing pass #9 was completed in 0.12 seconds with score 991.79 (1 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 1, failed 0, ripped 1).
+    3.982 INFO  Auto-routing pass #10 was completed in 0.03 seconds with score 998.11 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 1, failed 0, ripped 0).
+    3.983 INFO  checkpoint: best board so far (0 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    3.983 INFO  Auto-routing pass #11 was completed in 0.00 seconds with score 998.11 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items) (routed 0, failed 0, ripped 0).
+    4.000 INFO  Auto-routing stage completed: started with 198 unrouted nets, completed in 3.40 seconds, final score: 998.11 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items).
+    4.016 INFO  Optimization stage started. Baseline router score: 998.11, optimizer score: 289.98, incomplete connections: 0, clearance violations: 20.
+    4.016 INFO  Optimizer time budget: 60 s (as long as routing took; set router.optimizer.timeout to change).
+    5.331 INFO  Stopping optimization pass #1 early after 12 consecutive items could not be improved.
+    7.366 INFO  Optimizer greedy phase stopped after 75 of 102 candidates (2.0 s, time budget used).
+    7.366 INFO  Optimizer pass #1: applied 21 more improving candidate(s).
+    7.373 INFO  Optimizer pass #1 was completed in 3.36 seconds (257 of 285 candidates) with the score of 347.33 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items).
+    7.374 INFO  checkpoint: best board so far (0 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+    7.374 INFO  Optimizer pass #1: optimizer score 289.98 -> 347.33 (IMPROVED, 19.7796%), router score: 998.11, incomplete connections: 0, clearance violations: 20.
+   10.081 INFO  Optimizer greedy phase stopped after 55 of 111 candidates (1.7 s, no further improvements).
+   10.081 INFO  Optimizer pass #2: applied 15 more improving candidate(s).
+   10.081 INFO  Optimizer pass #2 was completed in 2.71 seconds (288 of 288 candidates) with the score of 387.73 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items).
+   10.082 INFO  checkpoint: best board so far (0 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+   10.082 INFO  Optimizer pass #2: optimizer score 347.33 -> 387.73 (IMPROVED, 11.6287%), router score: 998.11, incomplete connections: 0, clearance violations: 20.
+   12.537 INFO  Optimizer greedy phase stopped after 60 of 62 candidates (1.2 s, no further improvements).
+   12.537 INFO  Optimizer pass #3: applied 16 more improving candidate(s).
+   12.543 INFO  Optimizer pass #3 was completed in 2.46 seconds (285 of 285 candidates) with the score of 408.25 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items).
+   12.544 INFO  checkpoint: best board so far (0 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+   12.544 INFO  Optimizer pass #3: optimizer score 387.73 -> 408.25 (IMPROVED, 5.2946%), router score: 998.11, incomplete connections: 0, clearance violations: 20.
+   14.699 INFO  Optimizer greedy phase stopped after 41 of 89 candidates (1.2 s, no further improvements).
+   14.699 INFO  Optimizer pass #4: applied 5 more improving candidate(s).
+   14.706 INFO  Optimizer pass #4 was completed in 2.16 seconds (290 of 290 candidates) with the score of 418.33 (0 unrouted and 20 violations, 20 of them pre-existing between fixed items).
+   14.707 INFO  checkpoint: best board so far (0 unrouted, 20 violations) written to 'build/v50/coffee-controller-120v.ses'
+   14.707 INFO  Optimizer pass #4: optimizer score 408.25 -> 418.33 (IMPROVED, 2.4671%), router score: 998.11, incomplete connections: 0, clearance violations: 20.
+   14.707 INFO  Stopping optimizer because the improvement in this pass (2.4671%) is below the threshold (2.50%).
+   14.707 INFO  Optimization stage completed: Baseline router score: 998.11, baseline optimizer score: 289.98, final router score: 998.11, final optimizer score: 418.33, completed in 10.69 seconds.
+   14.707 INFO  routing finished in 14.70 s
+   14.709 WARN  20 clearance violation(s) in the result:
+   14.709 WARN    F.Cu at (26.920, 23.750) mm: clearance 2.000 mm, actual 1.998 mm (pre-existing, unfixable): pin Q5 [PUMP_G] / pin Q5 [AC_L_F]
+   14.709 WARN    F.Cu at (31.480, 23.750) mm: clearance 2.000 mm, actual 1.998 mm (pre-existing, unfixable): pin Q5 [AC_L_F] / pin Q5 [PUMP_SW]
+   14.709 WARN    F.Cu at (8.920, 23.750) mm: clearance 2.000 mm, actual 1.998 mm (pre-existing, unfixable): pin Q6 [VALVE_G] / pin Q6 [AC_L_F]
+   14.709 WARN    F.Cu at (13.480, 23.750) mm: clearance 2.000 mm, actual 1.998 mm (pre-existing, unfixable): pin Q6 [AC_L_F] / pin Q6 [VALVE_SW]
+   14.709 WARN    F.Cu at (24.469, 60.469) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (24.469, 59.906) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (24.469, 58.494) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (24.469, 57.931) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (23.906, 60.469) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (22.494, 60.469) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (23.906, 59.906) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (22.494, 58.494) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (23.906, 58.494) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (22.494, 59.906) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (22.494, 57.931) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (23.906, 57.931) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (21.931, 60.469) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (21.931, 58.494) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (21.931, 59.906) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.709 WARN    F.Cu at (21.931, 57.931) mm: clearance 0.200 mm, actual 0.071 mm (pre-existing, unfixable): pin U4 [GND] / via [GND]
+   14.711 INFO  saved 'build/v50/coffee-controller-120v.ses' (72576 bytes)
+   14.721 INFO  diagnosis of 0 unrouted connections in 0.01 s: 0 routable alone (congestion), 0 not routable on the loaded board (blocked), 0 in ignored net classes
+   14.721 INFO  report written to 'build/v50/coffee-controller-120v-fastroute.json'

@@ -18,9 +18,15 @@ calculations are in [docs/CIRCUIT.md](../../docs/CIRCUIT.md), and the install pl
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python controller.py            # schematic: ERC + design checks -> netlist, BOM, parts.json
-source ~/opt/kienv.sh && python3 layout.py # place, route (Freerouting, 90° corners), fill, DRC, fab outputs
+source ~/opt/kienv.sh && python3 layout.py # placement only; routing: ext_route.py fastroute (below)
 MAINS_V=120 .venv/bin/python controller.py && python3 layout.py --mains 120
 ```
+
+Layout environment (`~/opt/kienv.sh`): KiCad's pcbnew Python (7, or 8+ as on schlinux's KiCad 9) and its
+footprints (`KICAD7_FOOTPRINT_DIR`), and **fastroute 0.1.14** (`FASTROUTE`), the Rust Specctra router every board
+since v31 was routed with: `git clone --branch v0.1.14 https://github.com/parisxmas/fastroute ~/opt/fastroute &&
+cargo build --release` there. 3D/holder: `~/opt/kicad3d` (KiCad's 3dmodels plus Espressif's ESP32-C6-MINI-1U.STEP),
+`~/opt/cad-venv` (cascadio, trimesh, scipy), `~/opt/holder-venv` (build123d, trimesh, rtree, networkx).
 
 `layout.py` needs:
 - **KiCad 7's pcbnew Python and footprint libraries.** No root access? Extract the Ubuntu debs:

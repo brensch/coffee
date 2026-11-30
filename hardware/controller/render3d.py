@@ -67,8 +67,10 @@ for fp in b.GetFootprints():
     # v32: a box over the part's own courtyard (less 0.25 mm a side), at a height for its kind. (Before,
     # every model-less "U" got the ESP32 module's 18 x 19.2 mm can: a 2 x 2 mm TMP117 drew as a slab.)
     fp.BuildCourtyardCaches()
-    cb = fp.GetCourtyard(pcbnew.B_CrtYd if fp.IsFlipped() else pcbnew.F_CrtYd).BBox()
-    x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (cb.GetLeft(), cb.GetTop(), cb.GetRight(), cb.GetBottom()))
+    # the courtyard polygon's own extent (KiCad 8+'s BBox() includes the outline stroke)
+    poly = fp.GetCourtyard(pcbnew.B_CrtYd if fp.IsFlipped() else pcbnew.F_CrtYd)
+    vs = [poly.CVertex(i) for i in range(poly.TotalVertices())]
+    x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (min(p.x for p in vs), min(p.y for p in vs), max(p.x for p in vs), max(p.y for p in vs)))
     sx, sy = max(x1 - x0 - 0.5, 0.5), max(y1 - y0 - 0.5, 0.5)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     HEIGHT = {"PS": 21.5,   # Mean Well IRM-05: 45.7 x 25.4 x 21.5 mm

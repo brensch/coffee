@@ -37,6 +37,21 @@ for _k, _v in _plan.get("route", {}).items():      # routing settings that repro
 SWAP = set(_plan.get("swap", []))   # two-pin terminals whose pins are interchangeable (heater, valve/pump): swap 1<->2
 
 
+def all_netclasses(ns):
+    """The default net class and every named one (KiCad 7 or 8+)."""
+    if hasattr(ns, "GetDefaultNetclass"):
+        return [ns.GetDefaultNetclass()] + [nc for _, nc in ns.GetNetclasses().items()]
+    return [ns.m_DefaultNetClass] + [nc for _, nc in ns.m_NetClasses.items()]
+
+
+def via_width(v):
+    """A via's diameter. KiCad 9 vias can differ per layer (ours don't): ask for F.Cu's."""
+    try:
+        return v.GetWidth(pcbnew.F_Cu)
+    except TypeError:
+        return v.GetWidth()
+
+
 def load_fp(spec):
     lib, name = spec.split(":", 1)
     local = os.path.join(HERE, "lib", lib + ".pretty")   # vendored libraries (Espressif)
@@ -247,9 +262,12 @@ def build(spec, mains_v):
         nc.SetClearance(mm(clearance))
         nc.SetViaDiameter(mm(via))
         nc.SetViaDrill(mm(drill))
-        ns.m_NetClasses[name] = nc
+        if hasattr(ns, "SetNetclass"):          # KiCad 8+
+            ns.SetNetclass(name, nc)
+        else:                                   # KiCad 7
+            ns.m_NetClasses[name] = nc
         return nc
-    dflt = ns.m_DefaultNetClass
+    dflt = ns.GetDefaultNetclass() if hasattr(ns, "GetDefaultNetclass") else ns.m_DefaultNetClass
     dflt.SetTrackWidth(mm(0.25))
     dflt.SetClearance(mm(0.2))
     dflt.SetViaDiameter(mm(0.6))
@@ -260,8 +278,10 @@ def build(spec, mains_v):
     for name, ni in nets.items():
         cls = "Power" if name in power else None
         if cls:
-            ns.m_NetClassPatternAssignments.append(
-                pcbnew.NETCLASS_PATTERN_ASSIGNMENT(f"^{re.escape(name)}$", cls)) if hasattr(pcbnew, "NETCLASS_PATTERN_ASSIGNMENT") else None
+            if hasattr(ns, "SetNetclassPatternAssignment"):   # KiCad 8+
+                ns.SetNetclassPatternAssignment(f"^{re.escape(name)}$", cls)
+            elif hasattr(pcbnew, "NETCLASS_PATTERN_ASSIGNMENT"):
+                ns.m_NetClassPatternAssignments.append(pcbnew.NETCLASS_PATTERN_ASSIGNMENT(f"^{re.escape(name)}$", cls))
             ni.SetNetClass(classes[cls])
 
     # footprints
@@ -529,6 +549,24 @@ MAINS_PARTS = _M.get("parts", [])
 SAME_POTENTIAL = [tuple(p) for p in _M.get("same_potential", [])]
 
 
+def normalize_dsn_classes(txt):
+    """KiCad 7 exports every net in `(class kicad_default "" ...)`. KiCad 8+ writes `(class
+    kicad_default ...)` (no "") and carries board netclasses (our Power) into classes of their own.
+    Fold those back into kicad_default in KiCad 7's form, so fix_dsn and ext_route's lv_classes
+    assign every class themselves, the same on either KiCad."""
+    txt = re.sub(r'\(class kicad_default(?! "")', '(class kicad_default ""', txt, count=1)
+    extra = []
+    def take(m):
+        extra.extend(re.findall(r'"[^"]*"|\S+', m.group(2)))
+        return ""
+    txt = re.sub(r'\n    \(class (?!kicad_default)(\S+)((?:\s+(?!\(circuit)(?:"[^"]*"|[^\s()]+))+)\s*\(circuit.*?\n      \)\n(?:      \(rule.*?\n      \)\n)?    \)',
+                 take, txt, flags=re.S)
+    if extra:
+        m = re.search(r'\(class kicad_default ""(.*?)\n      \(circuit', txt, re.S)
+        txt = txt[:m.end(1)] + " " + " ".join(extra) + txt[m.end(1):]
+    return txt
+
+
 def fix_dsn(path, spec):
     """Give fastroute the same mains rules as the DRC. KiCad's Python API doesn't carry netclass
     membership into the Specctra export (every net lands in kicad_default), so: one DSN class per
@@ -538,7 +576,8 @@ def fix_dsn(path, spec):
     mains = spec.get("mains_nets", [])
     if not mains:
         return []
-    txt = open(path).read()
+    txt = normalize_dsn_classes(open(path).read())
+    open(path, "w").write(txt)
     m = re.search(r'\(class kicad_default ""(.*?)\n      \(circuit', txt, re.S)
     names = re.findall(r'"[^"]*"|\S+', m.group(1))
     plain = lambda n: n.strip('"')
@@ -603,7 +642,7 @@ def obstacles(board, net="GND"):
         if t.GetNetname() == "GND" and t.Type() != pcbnew.PCB_VIA_T:
             continue
         if t.Type() == pcbnew.PCB_VIA_T:          # every via, GND too: hole-to-hole spacing
-            c = t.GetPosition(); items.append(("c", (pcbnew.ToMM(c.x), pcbnew.ToMM(c.y), pcbnew.ToMM(t.GetWidth()) / 2)))
+            c = t.GetPosition(); items.append(("c", (pcbnew.ToMM(c.x), pcbnew.ToMM(c.y), pcbnew.ToMM(via_width(t)) / 2)))
         else:
             a, b = t.GetStart(), t.GetEnd()
             items.append(("s", (pcbnew.ToMM(a.x), pcbnew.ToMM(a.y), pcbnew.ToMM(b.x), pcbnew.ToMM(b.y), pcbnew.ToMM(t.GetWidth()) / 2)))
@@ -665,8 +704,7 @@ def finish_own(spec, stem):
     # fastroute routes at 0.2 mm; the DRC checks against 0.15 mm (JLC standard minimum is 0.127 mm), so
     # the few router neck-downs widened to 0.2 mm by ext_route still pass with margin.
     ns = b.GetDesignSettings().m_NetSettings
-    ns.m_DefaultNetClass.SetClearance(mm(0.15))
-    for name, nc in ns.m_NetClasses.items():
+    for nc in all_netclasses(ns):
         nc.SetClearance(mm(0.15))
     pcbnew.SaveBoard(pcb, b)
     write_rules(stem + ".kicad_dru", spec)
@@ -686,7 +724,7 @@ def finish_own(spec, stem):
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(pcb, b)
     rpt = stem + "-drc.rpt"
-    pcbnew.WriteDRCReport(b, rpt, pcbnew.EDA_UNITS_MILLIMETRES, True)
+    pcbnew.WriteDRCReport(b, rpt, getattr(pcbnew, "EDA_UNITS_MILLIMETRES", getattr(pcbnew, "EDA_UNITS_MM", None)), True)
     b.BuildConnectivity()
     un = b.GetConnectivity().GetUnconnectedCount(False)
     vias = sum(1 for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T)

@@ -1,4 +1,4 @@
-# Board holder (v45, for the 71.2 × 77 mm v45 board)
+# Board holder (v45 design; checked on the v50 board, 71.2 × 77 mm)
 
 Three printed parts. The **frame** stays on the inside of the machine's steel side panel (seven magnets). The board lies
 flat on its back plate. The **cover** goes on over the board from the front. Two **bars** slide across the full width
@@ -24,6 +24,9 @@ through the frame's struts and lock the cover.
   can't work out.
 
 ## Files
+- `export_board.py` writes the board inputs (`_court/_tht/_mains_pads/_parts_<ver>.json`) from a routed
+  board and its `render3d.py` model; checked by regenerating v45's inputs (identical, KiCad 7 models) before
+  making v50's. v50 is the default (`HOLDER_VER` to pick another).
 - `holder.py` builds all three (build123d): `~/opt/holder-venv/bin/python holder.py`. It writes
   `out/holder_frame.stl`, `out/holder_cover.stl`, `out/holder_bars.stl` (+ `.step`; the bars lie on their sides, ready to print;
   `holder_bars_assembled.stl` is the same two in place, for the viewer) and checks, by solid geometry:

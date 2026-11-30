@@ -36,6 +36,6 @@ b = pcbnew.LoadBoard(pcb)                  # reload so the rules apply to fill +
 pcbnew.ZONE_FILLER(b).Fill(b.Zones())
 pcbnew.SaveBoard(pcb, b)
 stem = pcb[:-len(".kicad_pcb")]
-pcbnew.WriteDRCReport(b, stem + "-drc.rpt", pcbnew.EDA_UNITS_MILLIMETRES, True)
+pcbnew.WriteDRCReport(b, stem + "-drc.rpt", getattr(pcbnew, "EDA_UNITS_MILLIMETRES", getattr(pcbnew, "EDA_UNITS_MM", None)), True)
 layout.fab_outputs(pcb, stem)
 print(f"replaced {gone} silkscreen drawings; DRC {stem}-drc.rpt")

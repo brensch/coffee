@@ -352,7 +352,7 @@ for name, gpio, qref, rpd in (("HEATER", "IO20", "Q1", "R4"), ("PUMP", "IO19", "
     r[1, 2] += cmd, gnd
     q = part(NMOS, qref, "AO3400A", mpn="AO3400A",
              notes=f"{name} output: sinks " + {"HEATER": "the external heater SSR input (7-15 mA)",
-                                               "HEATER_EN": "the heater-enable relay coil (TE T9AS1D22-5: 5 V, 0.9 W, ~180 mA)"}.get(
+                                               "HEATER_EN": "the heater-enable relay coil (TE T9AS1D22-5: 5 V, 1 W D-code coil, ~200 mA)"}.get(
                  name, "the opto-triac LED (~9 mA)"))
     q["G"] += cmd
     q["S"] += gnd
@@ -360,7 +360,7 @@ for name, gpio, qref, rpd in (("HEATER", "IO20", "Q1", "R4"), ("PUMP", "IO19", "
 j_out[2] += Net.get("HEATER_OUT")
 j_out[3] += Net.get("HEATER_EN_OUT")
 # v50: the relay coil's flyback diode, at the connector (the coil sits at the end of the ~30 cm lead,
-# so the diode clamps the lead too). B5819W: 1 A, 40 V, against ~180 mA of coil current. It slows the
+# so the diode clamps the lead too). B5819W: 1 A, 40 V, against ~200 mA of coil current. It slows the
 # release a little; the engine opens the relay only after the SSR has stopped (it never breaks load
 # in normal use), so that costs nothing.
 d = part(SCHOTTKY, "D9", "B5819W", mpn="B5819W SL", notes="heater-enable relay coil flyback (J2.3 -> +5V)")

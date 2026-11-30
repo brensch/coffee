@@ -1,6 +1,26 @@
-# Controller board v49 (v45 layout): mains for the small loads on board
+# Controller board v50: always on (v49 plus a power-switch input and a heater-enable relay driver)
 
-**v49 changes two part values on the v45 board and nothing else** (same copper, same placement; the board's silkscreen still reads v45):
+**v50 makes the controller always on.** It's fed upstream of the power rocker (WIRING.md step 8 joins the
+rocker's mains pairs), so it, not the rocker, decides when the machine heats, and it can turn the boiler
+off after an hour of nothing happening. Changes on v49's board:
+- **J7 front panel is 7-pin again:** J7.1 = POWER (the rocker, now a dry contact) on GPIO14 through R29 1k,
+  with R28 10k pull-up, the same network as brew and steam. Pinout 1 POWER, 2 BREW, 3 STEAM, 4 GND, 5–7 LEDs.
+  Every lead is still a unique size (2/3/4/5/7 pins).
+- **Heater-enable relay driver on J2.3:** Q4 AO3400A from GPIO2 (R7 3.3k gate pull-down: off through reset
+  and boot), sinking the coil of an external TE T9AS1D22-5 (5 V, 1 W, ~200 mA) whose + is J2.1. D9 B5819W
+  across the coil at the connector. The relay's contact is in series with the heater SSR in the heater's
+  live: open in standby and on heater faults, so a shorted SSR can't heat an idle machine. The firmware
+  closes it 35 ms before the SSR's first cycle (TE: 15 ms operate, bounce included) and opens it one cycle
+  after the SSR's last, so it doesn't switch the heater current in normal use.
+- Layout: v45's placement plus J7 (1.25 mm wider; J10 moved 0.1 mm left), R28/R29 in the switch-resistor
+  row, R7/Q4 above the heater's R4/Q1, D9 left of them (plan_v50_make.py). Routed by fastroute 0.1.14 on
+  KiCad 9 (layout.py runs on KiCad 7 or 8+): DRC 0 violations, 0 unconnected; mains-to-SELV isolation 7.84 mm
+  minimum (limit 6.0). KiCad 9's footprint library differs from 7's in three parts' copper: the TO-252
+  triac tab is 0.15 mm shorter toward its pins (more clearance) and the SMDIP-6 optos' and MKDS terminal's
+  pin-1 pads have rounded corners; nothing else changed. The holder (hardware/holder) passes all its
+  checks on the v50 board.
+
+**v49 changed two part values on the v45 board and nothing else** (same copper, same placement; the board's silkscreen still reads v45):
 - **Q6, the valve triac, is the 800 V T410-800B** (was the 600 V T410-600B). The valve coil's inductance isn't measured, and a weaker coil kicks harder at turn-off: 456 V for the assumed coil, 510 V at ~45 mA, 561 V at ~30 mA.
 - **R49 and R50 are 200 Ω** (were 330 Ω, the value for 240 V mains). The valve's triac has to re-fire at every current zero, inside the zero-cross opto's window; with 200 Ω it needs 6.3 V across it, against the opto's 12 V typical limit (7.6 V before).
 
@@ -102,7 +122,8 @@ The supply is on the board now, and the thermocouple ADC doesn't depend on the 3
 
 ### Outputs
 GPIO → AO3400A, **3.3 kΩ gate pull-down** (holds each output off while the pin floats at reset and boot):
-- **Heater (Q1):** low-side on J2.2 (HEATER_OUT). J2.1 is +5 V to the SSR's input +; J2.3–4 are empty.
+- **Heater (Q1):** low-side on J2.2 (HEATER_OUT). J2.1 is +5 V to the SSR's input + and the relay coil's +.
+- **Heater-enable relay (Q4, v50):** low-side on J2.3 (HEATER_EN_OUT), D9 flyback. J2.4 is empty.
   J2 is the only 4-pin socket.
 - **Pump, valve (Q2, Q3):** each sinks its opto LED's current (above). No lead involved.
 - **D6–D8:** board LEDs showing H, P and V, each on its output's gate drive.
@@ -113,13 +134,14 @@ GPIO → AO3400A, **3.3 kΩ gate pull-down** (holds each output off while the pi
 | **Thermocouple**, J5 (GH 2-pin: 1 TC+, 2 TC− = GND) | U6 MCP3421 (I2C 0x68, 18-bit, PGA 8: 2 µV/LSB, ~0.05 °C), U7 TMP117 cold junction (0x48, ±0.2 °C) at J5's pads, R43/R44 1k + C12 1 µF input filter, R45 10 MΩ open-probe bias | Gaggiuino's ungrounded M4 K-type probe in the brew-thermostat hole. Its own wires are crimped into the GH plug: any splice to copper elsewhere would be an unmeasured second junction. 170 °C reads 6.15 mV of the ±256 mV range. **Open probe:** the 10M against the ADC's ~281k input gives 90 mV, which the firmware calls a fault (anything over ~15 mV, ~370 °C). With the probe in, the bias costs 0.16 °C, constant, calibrated out. The 2k of input resistors against the ADC's input impedance is a fixed −0.7 % gain error, also corrected in firmware |
 | Pressure, J6 (GH 3-pin: SIG / +5V / GND) → GPIO0 | R16 47k / R17 100k, C9 22 nF | Gaggiuino's 0–1.2 MPa transducer (0.5–4.5 V ratiometric): 4.5 V → 3.06 V at the pin. The −3 dB corner is at 257 Hz, so the pump's 60 Hz stroke pulses pass at −0.3 dB: the firmware can see each stroke |
 | Front panel, J7 (7-pin) → GPIO14/6/7 in, GPIO21/22/23 out | 1k series + 10k pull-ups; 330 Ω LED resistors; D3–D5 mirror the three lamps on the board | stock rockers as dry contacts; the three neon lamps replaced by 5 V LEDs |
-| Scale, J10 (7-pin) → GPIO17 SCK, GPIO4/5 DOUT | R36 10k SCK pull-down | dual HX711 on 3.3 V |
+| Scale, J10 (5-pin) → GPIO17 SCK, GPIO4/5 DOUT | R36 10k SCK pull-down | dual HX711 on 3.3 V |
 
 ### Pin map (ESP32-C6)
 | GPIO | Net | | GPIO | Net |
 |---|---|---|---|---|
 | 0 | P_ADC (pressure) | | 12 / 13 | USB D− / D+ |
 | 3 | V5_SNS | | 18 / 19 / 20 | VALVE / PUMP / HEATER command |
+| 2 | HEATER_EN command (relay, v50) | | | |
 | 6 / 7 / 14 | SW_BREW / SW_STEAM / SW_POWER | | 16 (TXD0) | status LED |
 | 8 / 9 | I2C SDA / SCL (straps, pulled up) | | 21 / 22 / 23 | LED power / coffee / steam |
 | 17 (RXD0) | SCALE_SCK | | 4 / 5 | SCALE_DOUT1 / DOUT2 |
@@ -149,17 +171,17 @@ GPIO → AO3400A, **3.3 kΩ gate pull-down** (holds each output off while the pi
 
 ## Ordering: full assembly vs SMD only
 
-`build/coffee-v49-{gerbers.zip,bom.csv,cpl.csv}` has JLC solder everything, including the IRM, the four
-spades and the thermocouple terminal (through-hole). `build/coffee-v49-smd-{bom,cpl}.csv` leaves those six
-parts out, and `coffee-v49-smd-hand-solder.csv` lists them. `python3 hardware/controller/cost.py` prices both from JLC's
+`build/coffee-v50-{gerbers.zip,bom.csv,cpl.csv}` has JLC solder everything, including the IRM, the four
+spades and the thermocouple terminal (through-hole). `build/coffee-v50-smd-{bom,cpl}.csv` leaves those six
+parts out, and `coffee-v50-smd-hand-solder.csv` lists them. (The v49 files stay in build/ for reference.) `python3 hardware/controller/cost.py` prices both from JLC's
 live tiered prices:
 
 | 5 boards | JLC | you | total |
 |---|---|---|---|
-| Full assembly | ~$184 | – | **~$184** |
-| SMD only | ~$146 | IRM + 4 tabs ~$27 | **~$173** + soldering 5 × 12 joints |
+| Full assembly | ~$187 | – | **~$187** |
+| SMD only | ~$144 | IRM + 4 tabs ~$30 | **~$174** + soldering 5 × 12 joints |
 
-The ~$11 difference is two extended-part fees plus JLC's THT setup. Full assembly is recommended: the
+(v50 prices from `cost.py`, 2026-11-30.) The ~$13 difference is two extended-part fees plus JLC's THT setup. Full assembly is recommended: the
 IRM's pins carry mains, and a factory joint is worth $2 a board.
 
 ## What needs a human

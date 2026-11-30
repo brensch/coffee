@@ -1300,5 +1300,101 @@
 "endNumber": -1,
 "productPrice": 0.1122
 }
+],
+"C5183929": [
+{
+"startNumber": 1,
+"endNumber": 9,
+"productPrice": 0.5021
+},
+{
+"startNumber": 10,
+"endNumber": 29,
+"productPrice": 0.4086
+},
+{
+"startNumber": 30,
+"endNumber": 249,
+"productPrice": 0.3675
+},
+{
+"startNumber": 250,
+"endNumber": 499,
+"productPrice": 0.3068
+},
+{
+"startNumber": 500,
+"endNumber": 999,
+"productPrice": 0.2839
+},
+{
+"startNumber": 1000,
+"endNumber": -1,
+"productPrice": 0.2707
+}
+],
+"C155606": [
+{
+"startNumber": 1,
+"endNumber": 9,
+"productPrice": 0.7186
+},
+{
+"startNumber": 10,
+"endNumber": 29,
+"productPrice": 0.5857
+},
+{
+"startNumber": 30,
+"endNumber": 99,
+"productPrice": 0.5201
+},
+{
+"startNumber": 100,
+"endNumber": 499,
+"productPrice": 0.4529
+},
+{
+"startNumber": 500,
+"endNumber": 999,
+"productPrice": 0.4135
+},
+{
+"startNumber": 1000,
+"endNumber": -1,
+"productPrice": 0.3938
+}
+],
+"C18002": [
+{
+"startNumber": 1,
+"endNumber": 999,
+"productPrice": 0.005
+},
+{
+"startNumber": 1000,
+"endNumber": 4999,
+"productPrice": 0.0041
+},
+{
+"startNumber": 5000,
+"endNumber": 9999,
+"productPrice": 0.0034
+},
+{
+"startNumber": 10000,
+"endNumber": 49999,
+"productPrice": 0.0031
+},
+{
+"startNumber": 50000,
+"endNumber": 99999,
+"productPrice": 0.0028
+},
+{
+"startNumber": 100000,
+"endNumber": -1,
+"productPrice": 0.0027
+}
 ]
 }

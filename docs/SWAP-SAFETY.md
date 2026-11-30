@@ -1,15 +1,15 @@
-# Mis-plug safety (v45 connectors)
+# Mis-plug safety (v50 connectors)
 
 v39 has four low-voltage JST GH sockets, each a different size, so no lead fits another's socket; the
 thermocouple goes into a screw terminal that no plug fits:
 
-| Size | Socket | Lead goes to | Pins 1 / 2 / 3 / 4 / 5 / 6 |
+| Size | Socket | Lead goes to | Pins 1 / 2 / 3 / ... |
 |---|---|---|---|
 | screw terminal | **J5** thermocouple | the K-type probe's own two wires, clamped | TC+ / TC− (GND) |
 | 3-pin | **J6** pressure | the transducer | SIG / +5V / GND |
-| 4-pin | **J2** heater SSR | the heater SSR's DC input | +5V / heater OUT / – / – |
+| 4-pin | **J2** heater SSR + relay | the heater SSR's DC input and the heater-enable relay's coil (v50) | +5V / heater OUT / relay coil − / – |
 | 5-pin | **J10** scale | the dual HX711 board in the tray base (3.3 V only) | DOUT1 / SCK / GND / DOUT2 / 3V3 |
-| 6-pin | **J7** front | the brew and steam rockers and the three panel LEDs | BREW / STM / GND / LED P / LED C / LED S |
+| 7-pin | **J7** front | the power, brew and steam rockers and the three panel LEDs (v50: 7-pin again) | POWER / BREW / STM / GND / LED P / LED C / LED S |
 
 Mains is on four 6.3 mm spade tabs (N, L, P, 3), which no GH plug fits. Why the sizes are unique: no
 pinout pair for the heater SSR and the pressure transducer on two 3-pin sockets is harmless both ways
@@ -27,6 +27,12 @@ something breaks. This covers multi-lead swaps too (below).
 `controller.py` runs it on every build and fails if any case is hazardous. Since v35 there is no
 same-size pair (v32–v34 had J7/J10, both 7-pin, harmless both ways), so it now only confirms that.
 The one remaining physical risk is forcing a smaller plug off-centre into a larger header.
+
+v50 adds the power rocker back to J7 (7-pin) and the relay coil to J2.3; the sizes stay unique (2/3/4/5/7),
+so the analysis below, written for the v30–v34 same-size pairs, still doesn't apply to any current pair.
+`swap_check.py` refuses to pass if J2 ever shares a size with another socket, since it doesn't model the
+relay coil. v50's engine also has a standby again (always-on wiring), but no part of mis-plug safety relies
+on it now: the lamps light in standby when a fault is active, and the scale stays powered.
 
 ## History
 

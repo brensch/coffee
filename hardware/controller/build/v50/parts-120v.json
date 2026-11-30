@@ -991,7 +991,7 @@
    "populate": "Y",
    "desc": "N-MOSFET 30 V 5.7 A, 48 mOhm at 2.5 V gate",
    "mpn": "AO3400A",
-   "notes": "HEATER_EN output: sinks the heater-enable relay coil (TE T9AS1D22-5: 5 V, 0.9 W, ~180 mA)"
+   "notes": "HEATER_EN output: sinks the heater-enable relay coil (TE T9AS1D22-5: 5 V, 1 W D-code coil, ~200 mA)"
   },
   "D9": {
    "footprint": "Diode_SMD:D_SOD-123",

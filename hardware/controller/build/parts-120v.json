@@ -419,7 +419,7 @@
     "2": "GND",
     "3": "+3V3",
     "4": null,
-    "5": null,
+    "5": "HEATER_EN_CMD",
     "6": "V5_SNS",
     "7": null,
     "8": "EN",
@@ -433,7 +433,7 @@
     "16": "SW_STEAM",
     "17": "USB_D-",
     "18": "USB_D+",
-    "19": null,
+    "19": "SW_POWER",
     "20": null,
     "21": null,
     "22": "I2C_SDA",
@@ -830,11 +830,11 @@
   },
   "J2": {
    "footprint": "Connector_JST:JST_GH_SM04B-GHS-TB_1x04-1MP_P1.25mm_Horizontal",
-   "value": "Heater SSR",
+   "value": "Heater SSR + relay",
    "pins": {
     "1": "+5V",
     "2": "HEATER_OUT",
-    "3": null,
+    "3": "HEATER_EN_OUT",
     "4": null
    },
    "pin_names": {
@@ -847,7 +847,7 @@
    "populate": "Y",
    "desc": "JST_GH_4_SMD",
    "mpn": "JST SM04B-GHS-TB",
-   "notes": "1=+5V (to SSR 3 +) 2=heater OUT (to SSR 4 -) 3-4=unused (4 pins only for a unique size)"
+   "notes": "1=+5V (SSR 3 +, relay coil +) 2=heater OUT (SSR 4 -) 3=relay coil - 4=unused"
   },
   "R4": {
    "footprint": "Resistor_SMD:R_0603_1608Metric",
@@ -956,6 +956,59 @@
    "desc": "N-MOSFET 30 V 5.7 A, 48 mOhm at 2.5 V gate",
    "mpn": "AO3400A",
    "notes": "VALVE output: sinks the opto-triac LED (~9 mA)"
+  },
+  "R7": {
+   "footprint": "Resistor_SMD:R_0603_1608Metric",
+   "value": "3.3k",
+   "pins": {
+    "1": "HEATER_EN_CMD",
+    "2": "GND"
+   },
+   "pin_names": {
+    "1": "1",
+    "2": "2"
+   },
+   "mains": [],
+   "populate": "Y",
+   "desc": "Resistor",
+   "mpn": "",
+   "notes": "Gate pull-down: holds the gate < 0.5 V against a weak internal pull-up at reset (sim)"
+  },
+  "Q4": {
+   "footprint": "Package_TO_SOT_SMD:SOT-23",
+   "value": "AO3400A",
+   "pins": {
+    "1": "HEATER_EN_CMD",
+    "2": "GND",
+    "3": "HEATER_EN_OUT"
+   },
+   "pin_names": {
+    "1": "G",
+    "2": "S",
+    "3": "D"
+   },
+   "mains": [],
+   "populate": "Y",
+   "desc": "N-MOSFET 30 V 5.7 A, 48 mOhm at 2.5 V gate",
+   "mpn": "AO3400A",
+   "notes": "HEATER_EN output: sinks the heater-enable relay coil (TE T9AS1D22-5: 5 V, 1 W D-code coil, ~200 mA)"
+  },
+  "D9": {
+   "footprint": "Diode_SMD:D_SOD-123",
+   "value": "B5819W",
+   "pins": {
+    "1": "+5V",
+    "2": "HEATER_EN_OUT"
+   },
+   "pin_names": {
+    "1": "K",
+    "2": "A"
+   },
+   "mains": [],
+   "populate": "Y",
+   "desc": "Schottky 1 A 40 V",
+   "mpn": "B5819W SL",
+   "notes": "heater-enable relay coil flyback (J2.3 -> +5V)"
   },
   "J5": {
    "footprint": "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal",
@@ -1199,15 +1252,16 @@
    "notes": "ADC reservoir; ~226 Hz with the 32k divider: keeps the pump's 60 Hz pulses"
   },
   "J7": {
-   "footprint": "Connector_JST:JST_GH_SM06B-GHS-TB_1x06-1MP_P1.25mm_Horizontal",
+   "footprint": "Connector_JST:JST_GH_SM07B-GHS-TB_1x07-1MP_P1.25mm_Horizontal",
    "value": "Front panel",
    "pins": {
-    "1": "SW_BREW_IN",
-    "2": "SW_STEAM_IN",
-    "3": "GND",
-    "4": "LED_PWR",
-    "5": "LED_COFFEE",
-    "6": "LED_STEAM"
+    "1": "SW_POWER_IN",
+    "2": "SW_BREW_IN",
+    "3": "SW_STEAM_IN",
+    "4": "GND",
+    "5": "LED_PWR",
+    "6": "LED_COFFEE",
+    "7": "LED_STEAM"
    },
    "pin_names": {
     "1": "1",
@@ -1215,13 +1269,48 @@
     "3": "3",
     "4": "4",
     "5": "5",
-    "6": "6"
+    "6": "6",
+    "7": "7"
    },
    "mains": [],
    "populate": "Y",
-   "desc": "JST_GH_6_SMD",
-   "mpn": "JST SM06B-GHS-TB",
-   "notes": "1=BREW 2=STEAM 3=GND 4=LED power 5=LED coffee 6=LED steam (LED cathodes to GND)"
+   "desc": "JST_GH_7_SMD",
+   "mpn": "JST SM07B-GHS-TB",
+   "notes": "1=POWER 2=BREW 3=STEAM 4=GND 5=LED power 6=LED coffee 7=LED steam (LED cathodes to GND)"
+  },
+  "R28": {
+   "footprint": "Resistor_SMD:R_0603_1608Metric",
+   "value": "10k",
+   "pins": {
+    "1": "+3V3",
+    "2": "SW_POWER"
+   },
+   "pin_names": {
+    "1": "1",
+    "2": "2"
+   },
+   "mains": [],
+   "populate": "Y",
+   "desc": "Resistor",
+   "mpn": "",
+   "notes": "switch pull-up / wetting current"
+  },
+  "R29": {
+   "footprint": "Resistor_SMD:R_0603_1608Metric",
+   "value": "1k",
+   "pins": {
+    "1": "SW_POWER_IN",
+    "2": "SW_POWER"
+   },
+   "pin_names": {
+    "1": "1",
+    "2": "2"
+   },
+   "mains": [],
+   "populate": "Y",
+   "desc": "Resistor",
+   "mpn": "",
+   "notes": "GPIO series protection"
   },
   "R20": {
    "footprint": "Resistor_SMD:R_0603_1608Metric",
