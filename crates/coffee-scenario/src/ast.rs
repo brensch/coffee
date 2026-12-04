@@ -90,6 +90,15 @@ pub struct Expect {
     pub cond: Cond,
 }
 
+/// `sweep seed 1, 2, 3` or `sweep model path = a, b, c`: the scenario runs once per value
+/// (several sweeps: once per combination).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sweep {
+    /// `None` sweeps the seed.
+    pub path: Option<String>,
+    pub values: Vec<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scenario {
     pub name: String,
@@ -99,8 +108,38 @@ pub struct Scenario {
     pub duration_s: f64,
     /// `model path = value` overrides applied before the run.
     pub model: Vec<(String, f64)>,
+    pub sweeps: Vec<Sweep>,
     pub trace: Vec<String>,
     pub trace_every_s: f64,
     pub rules: Vec<Rule>,
     pub expects: Vec<Expect>,
+}
+
+impl Scenario {
+    /// Every combination of the sweeps: (label, seed, model overrides). One entry, with an
+    /// empty label, when there are none.
+    pub fn variants(&self) -> Vec<(String, u64, Vec<(String, f64)>)> {
+        let mut out = vec![(String::new(), self.seed, self.model.clone())];
+        for sw in &self.sweeps {
+            let mut next = vec![];
+            for (label, seed, model) in &out {
+                for &v in &sw.values {
+                    let (name, seed, mut model) = (sw.path.as_deref(), *seed, model.clone());
+                    let seed = match name {
+                        None => v as u64,
+                        Some(p) => {
+                            model.retain(|(q, _)| q != p);
+                            model.push((p.to_string(), v));
+                            seed
+                        }
+                    };
+                    let tag = format!("{}={v}", name.unwrap_or("seed"));
+                    let label = if label.is_empty() { tag } else { format!("{label}, {tag}") };
+                    next.push((label, seed, model));
+                }
+            }
+            out = next;
+        }
+        out
+    }
 }

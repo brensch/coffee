@@ -1,0 +1,14 @@
+name "3-way valve stuck closed: the pump dead-heads, nothing reaches the cup"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+at 100ms: power on
+
+when engine.state == ready for 30s as warm: set valve.fault = stuck_closed; brew on
+when engine.state == brew_done as done:
+at done+2s: brew off
+
+expect always hydraulics.pressure < 11
+expect never cup.mass > 0.5
+expect eventually engine.state == brew_done from warm by warm+62s
+expect never fuse.blown == 1
+expect never thermostat.open == 1

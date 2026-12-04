@@ -1,0 +1,12 @@
+name "100 ms engine stalls every second for 2 minutes: temperature control holds"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 14min
+at 100ms: power on
+
+when engine.state == ready for 60s as warm: set engine.stall_len = 100ms; set engine.stall_every = 1s
+at warm+120s: set engine.stall_every = 0
+
+expect at warm+121s: engine.missed_cycles > 700
+expect always boiler.water_temp > 90 and boiler.water_temp < 96 from warm
+expect never engine.state == fault
+expect never thermostat.open == 1

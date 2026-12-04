@@ -47,6 +47,9 @@ enum Cmd {
         /// Show the engine's stderr.
         #[arg(long)]
         verbose: bool,
+        /// Run once per seed (replaces the scenario's `seed` / `sweep seed`), e.g. 1,2,3.
+        #[arg(long, value_delimiter = ',')]
+        seeds: Vec<u64>,
     },
     /// Run every scenario in the given files/directories. Exit code 1 on failure.
     Test {
@@ -59,6 +62,12 @@ enum Cmd {
         traces: PathBuf,
         #[arg(long, default_value = "models/gaggia_classic_pro_e24_120v.toml")]
         model: PathBuf,
+        /// Run every scenario once per seed (replaces `seed` / `sweep seed`), e.g. 1,2,3.
+        #[arg(long, value_delimiter = ',')]
+        seeds: Vec<u64>,
+        /// Scenario runs in parallel (default: available cores).
+        #[arg(long)]
+        jobs: Option<usize>,
     },
     /// Live emulated machine with the lab API for the UI.
     Serve {
@@ -169,6 +178,7 @@ fn main() -> Result<()> {
             model,
             events,
             verbose,
+            seeds,
         } => {
             let opts = run::RunOpts {
                 engine: engine_or_default(engine),
@@ -176,9 +186,14 @@ fn main() -> Result<()> {
                 default_model: model,
                 verbose_engine: verbose,
             };
-            let rep = run::run_file(&scenario, &opts)?;
-            run::print_report(&scenario, &rep, events);
-            if !rep.passed() {
+            let seeds = (!seeds.is_empty()).then_some(seeds.as_slice());
+            let mut ok = true;
+            for (_, rep) in run::run_file_variants(&scenario, &opts, seeds)? {
+                let rep = rep?;
+                run::print_report(&scenario, &rep, events);
+                ok &= rep.passed();
+            }
+            if !ok {
                 std::process::exit(1);
             }
         }
@@ -187,39 +202,71 @@ fn main() -> Result<()> {
             engine,
             traces,
             model,
+            seeds,
+            jobs,
         } => {
             let files = run::collect_scenarios(&paths)?;
             if files.is_empty() {
                 bail!("no .scn files found");
             }
             let engine = engine_or_default(engine);
-            let mut failed = 0;
             let t0 = std::time::Instant::now();
-            for f in &files {
-                let stem = f.file_stem().unwrap().to_string_lossy().to_string();
-                let opts = run::RunOpts {
-                    engine: engine.clone(),
-                    trace: Some(traces.join(format!("{stem}.csv"))),
-                    default_model: model.clone(),
-                    verbose_engine: false,
-                };
-                match run::run_file(f, &opts) {
-                    Ok(rep) => {
-                        run::print_report(f, &rep, false);
-                        if !rep.passed() {
-                            failed += 1;
+            let seeds = (!seeds.is_empty()).then_some(seeds.as_slice());
+            let jobs = jobs
+                .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+                .max(1);
+            // Each file (with its sweep variants) runs on a worker; reports print in file order.
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let results: Vec<std::sync::Mutex<Option<Result<Vec<(String, Result<coffee_scenario::Report>)>>>>> =
+                files.iter().map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|sc| {
+                for _ in 0..jobs.min(files.len()) {
+                    sc.spawn(|| loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(f) = files.get(i) else { break };
+                        let stem = f.file_stem().unwrap().to_string_lossy().to_string();
+                        let opts = run::RunOpts {
+                            engine: engine.clone(),
+                            trace: Some(traces.join(format!("{stem}.csv"))),
+                            default_model: model.clone(),
+                            verbose_engine: false,
+                        };
+                        *results[i].lock().unwrap() = Some(run::run_file_variants(f, &opts, seeds));
+                    });
+                }
+            });
+            let (mut runs, mut failed) = (0, 0);
+            for (f, r) in files.iter().zip(results) {
+                match r.into_inner().unwrap().expect("every file ran") {
+                    Ok(vs) => {
+                        for (_, rep) in vs {
+                            runs += 1;
+                            match rep {
+                                Ok(rep) => {
+                                    run::print_report(f, &rep, false);
+                                    if !rep.passed() {
+                                        failed += 1;
+                                    }
+                                }
+                                Err(e) => {
+                                    println!("ERROR {}: {e:#}", f.display());
+                                    failed += 1;
+                                }
+                            }
                         }
                     }
                     Err(e) => {
+                        runs += 1;
                         println!("ERROR {}: {e:#}", f.display());
                         failed += 1;
                     }
                 }
             }
             println!(
-                "\n{} scenarios, {} passed, {} failed in {:.1}s (traces in {})",
+                "\n{} scenario runs ({} files), {} passed, {} failed in {:.1}s (traces in {})",
+                runs,
                 files.len(),
-                files.len() - failed,
+                runs - failed,
                 failed,
                 t0.elapsed().as_secs_f64(),
                 traces.display()
@@ -287,6 +334,12 @@ fn main() -> Result<()> {
                 )?;
             }
             println!("replayed {} ticks -> {}", rows.len(), out.display());
+            let (gaps, longest) = fit::log_gaps(&rows, cfg.mains.frequency_hz);
+            if gaps > 0 {
+                println!(
+                    "log has {gaps} gap(s), longest {longest} cycles: stepped in real time with the last actuators latched"
+                );
+            }
             println!(
                 "RMSE  temp {:?} C   pressure {:?} bar   weight {:?} g   (cost {cost:.3})",
                 e[0], e[1], e[2]
@@ -320,8 +373,23 @@ fn main() -> Result<()> {
                 rows.len(),
                 rows.last().unwrap().t
             );
+            let (gaps, longest) = fit::log_gaps(&rows, cfg.mains.frequency_hz);
+            if gaps > 0 {
+                eprintln!("log has {gaps} gap(s), longest {longest} cycles: replayed in real time");
+            }
             let r = fit::fit(&cfg, &rows, &params, w, iters, 1, true)?;
-            println!("cost {:.4} -> {:.4}", r.before.0, r.after.0);
+            println!(
+                "cost {:.4} -> {:.4}   ({} iterations, {} model runs, {})",
+                r.before.0,
+                r.after.0,
+                r.iters,
+                r.evals,
+                if r.converged {
+                    "converged"
+                } else {
+                    "iteration limit reached"
+                }
+            );
             println!(
                 "RMSE before: temp {:?} pressure {:?} weight {:?}",
                 r.before.1[0], r.before.1[1], r.before.1[2]
@@ -330,12 +398,57 @@ fn main() -> Result<()> {
                 "RMSE after:  temp {:?} pressure {:?} weight {:?}",
                 r.after.1[0], r.after.1[1], r.after.1[2]
             );
-            for (p, a, b) in &r.params {
-                println!("  {p:40} {a:>10.4} -> {b:>10.4}");
+            println!(
+                "  {:40} {:>10} -> {:>10}   {:>21}   cost change at -5% / +5%",
+                "parameter", "start", "fitted", "valid range"
+            );
+            for (i, (p, a, b, (lo, hi))) in r.params.iter().enumerate() {
+                let (m, pl) = r.sens.rel_change[i];
+                let at_bound = if (b - lo).abs() < 1e-9 || (b - hi).abs() < 1e-9 {
+                    "  AT BOUND"
+                } else {
+                    ""
+                };
+                println!(
+                    "  {p:40} {a:>10.4} -> {b:>10.4}   [{lo:>9.3}, {hi:>9.3}]   {:>+8.2}% / {:>+8.2}%{at_bound}",
+                    m * 100.0,
+                    pl * 100.0
+                );
+            }
+            println!(
+                "Hessian diagonal (cost per 5% step^2): {}",
+                (0..r.params.len())
+                    .map(|i| format!("{:.3e}", r.sens.hessian[i][i]))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            );
+            for &i in &r.sens.flat {
+                println!(
+                    "  NOT IDENTIFIABLE: `{}`: the log barely constrains it (flat or non-convex cost); fix it from another log or a datasheet",
+                    r.params[i].0
+                );
+            }
+            for &(i, j, c) in &r.sens.collinear {
+                println!(
+                    "  COLLINEAR: `{}` and `{}` (curvature correlation {c:+.3}): the log fixes only a combination of them; fit one, hold the other",
+                    r.params[i].0, r.params[j].0
+                );
             }
             if let Some(o) = out {
-                std::fs::write(&o, r.cfg.to_toml_string())?;
-                println!("wrote {}", o.display());
+                if r.improved {
+                    std::fs::write(&o, r.cfg.to_toml_string())?;
+                    println!("wrote {}", o.display());
+                } else {
+                    println!(
+                        "fit did not improve on the starting cost ({:.4} -> {:.4}): NOT writing {}",
+                        r.before.0,
+                        r.after.0,
+                        o.display()
+                    );
+                    std::process::exit(2);
+                }
+            } else if !r.improved {
+                println!("fit did not improve on the starting cost");
             }
         }
         Cmd::Log { file, csv } => {
@@ -486,7 +599,7 @@ fn main() -> Result<()> {
                 println!("  {n:28} {u}");
             }
             println!("\n# Knobs and faults (`set path = value`)");
-            for (p, h) in Machine::KNOBS {
+            for (p, h) in Machine::KNOBS.iter().chain(world::ENGINE_KNOBS) {
                 println!("  {p:28} {h}");
             }
             println!("\n# Model parameters (`model path = x`, `set path = x`, fit --params)");

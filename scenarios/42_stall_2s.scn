@@ -1,0 +1,18 @@
+name "engine loop stalls 2 s mid-shot: the engine must notice and say so"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+at 100ms: power on
+
+when engine.state == ready for 30s as warm: brew on
+when engine.state == brewing as start:
+at start+12s: stall engine 2s; mark "stall"
+at start+40s: brew off
+
+# Engine-dependent: 120 missed cycles is far beyond jitter. The engine must flag it (a fault bit;
+# its name is the engine's to choose) rather than carry on as if nothing happened.
+expect eventually engine.faults != 0 from start+14s by start+15s
+expect always hydraulics.pressure < 10.5
+expect never fuse.blown == 1
+# ...and must say what happened: the missing conversions during the stall are the loop's fault,
+# not the thermocouple ADC's or the cold junction's (today it raises tc_adc|cold_junction).
+expect never engine.faults has tc_adc or engine.faults has cold_junction from start+12s until start+16s

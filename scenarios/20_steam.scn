@@ -1,11 +1,12 @@
-name "steam mode builds saturation pressure, then brew-ready again"
+name "steam mode builds saturation pressure, steams, then brew-ready again"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 23min
+sweep model heater.cutoff_tolerance_c = -5, 0, 5
 # v50: the controller is always on and boots into standby; the user turns the machine on.
 at 100ms: power on
 
 when engine.state == ready for 20s as warm: steam on
-when engine.temp > 138 for 10s as hot: wand open
+when engine.temp > 136 for 10s as hot: wand open
 at hot+30s: wand close; steam off
 # Like a real barista: pull the portafilter and flush to bring the boiler down.
 at hot+35s: set portafilter.attached = 0; brew on
@@ -13,6 +14,16 @@ at hot+65s: brew off
 at hot+68s: set portafilter.attached = 1
 
 expect eventually hydraulics.pressure > 2.2 from warm by warm+4min
-expect always boiler.temp < 160
+# Liquid-full boiler: the wand spits water first, then a headspace forms and it gives dry steam.
+expect eventually wand.flow > 0.1 from hot by hot+2s
+expect eventually steam.flow > 0.25 and boiler.headspace_ml > 2 from hot by hot+10s
+expect always steam.flow > 0.2 from hot+10s until hot+30s
+# Steaming takes its latent heat from the water (it used to warm up while steaming).
+expect at hot+29s: boiler.water_temp < 132
+expect at hot+29s: steam.total_g > 7
+# The flush refills the boiler: liquid-full again, and recovered to brew temperature.
+expect at hot+66s: boiler.headspace_ml < 0.01
 expect eventually engine.state == ready from hot+66s by hot+7min
+expect always boiler.water_temp > 88 and boiler.water_temp < 97 from hot+7min
 expect never engine.state == fault
+expect never fuse.blown == 1

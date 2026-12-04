@@ -3,7 +3,8 @@
 //! Sensor frames arrive from `coffee-emu` over USB (lockstep wire protocol) and
 //! actuator frames go back, so the real chip runs the real engine against the
 //! emulated machine. The machine outputs are driven low and stay low; there is
-//! no Wi-Fi and storage is RAM. The watchdog is fed while the host is quiet.
+//! no Wi-Fi and storage is RAM. The watchdog is fed for every frame that decodes and while
+//! the host is quiet.
 
 use coffee_board::status_led;
 use coffee_io::wire::{self, MAX_FRAME, Message, PROTOCOL_VERSION};
@@ -56,7 +57,14 @@ fn main() -> ! {
         for b in buf[3..3 + len].iter_mut() {
             *b = read_byte(&mut usb, &mut rtc);
         }
-        let reply = match wire::decode(&buf[..3 + len]) {
+        let msg = wire::decode(&buf[..3 + len]);
+        if msg.is_ok() {
+            // A whole frame decoded: the loop is making progress. (`read_byte` only feeds while
+            // the host is quiet, so a host streaming without pause would otherwise starve the
+            // watchdog; garbage that never decodes still lets it fire.)
+            rtc.rwdt.feed();
+        }
+        let reply = match msg {
             Ok((Message::Hello { mains_hz, .. }, _)) => {
                 node.reset_session(mains_hz as f32);
                 Some(Message::Hello {

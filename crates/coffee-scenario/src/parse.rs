@@ -222,10 +222,33 @@ impl P {
                 let over_s = self.duration()?;
                 Action::Ramp { path, to, over_s }
             }
+            // Timing faults on the lockstep link (see docs/SCENARIOS.md):
+            //   stall engine 300ms | stall engine 18 cycles | restart engine [boot time]
+            "stall" => {
+                self.expect_kw("engine")?;
+                let (n, u) = self.signed_num()?;
+                if self.eat_kw("cycles") || self.eat_kw("cycle") {
+                    if u.is_some() || n < 1.0 {
+                        bail!("`stall engine N cycles` takes a whole number >= 1");
+                    }
+                    Action::Set("engine.stall_cycles".into(), Value::Num(n.round()))
+                } else {
+                    let s = to_seconds(n, u.as_deref())?;
+                    if s <= 0.0 {
+                        bail!("stall length must be > 0");
+                    }
+                    Action::Set("engine.stall_s".into(), Value::Num(s))
+                }
+            }
+            "restart" => {
+                self.expect_kw("engine")?;
+                let boot = if self.done() || self.is_sym(";") { 0.5 } else { self.duration()? };
+                Action::Set("engine.restart".into(), Value::Num(boot))
+            }
             "mark" => Action::Mark(self.string()?),
             "end" => Action::End,
             _ => bail!(
-                "unknown action `{kw}` (power, brew, steam, water, wand, fresh puck, set, ramp, mark, end)"
+                "unknown action `{kw}` (power, brew, steam, water, wand, fresh puck, set, ramp, stall engine, restart engine, mark, end)"
             ),
         })
     }
@@ -297,6 +320,22 @@ pub fn parse(src: &str) -> Result<Scenario> {
                     p.expect_sym("=")?;
                     sc.model.push((path, p.value_num()?));
                     p.end()?;
+                }
+                "sweep" => {
+                    let path = if p.eat_kw("seed") {
+                        None
+                    } else {
+                        p.expect_kw("model")?;
+                        let path = p.ident()?;
+                        p.expect_sym("=")?;
+                        Some(path)
+                    };
+                    let mut values = vec![p.value_num()?];
+                    while p.eat_sym(",") {
+                        values.push(p.value_num()?);
+                    }
+                    p.end()?;
+                    sc.sweeps.push(Sweep { path, values });
                 }
                 "trace" => {
                     loop {
@@ -452,6 +491,28 @@ ramp_dummy_should_not_parse
         assert_eq!(sc.expects.len(), 3);
         assert_eq!(sc.rules[1].actions.len(), 2);
         assert!(matches!(sc.rules[3].actions[0], Action::Ramp { over_s, .. } if over_s == 5.0));
+    }
+
+    #[test]
+    fn sweeps_and_timing_actions() {
+        let sc = parse(
+            "seed 3\nmodel a.b = 1\nsweep seed 1, 2\nsweep model a.b = -5, 0, 5\n\
+             at 1s: stall engine 300ms; stall engine 18 cycles; restart engine; restart engine 2s\n",
+        )
+        .unwrap();
+        let v = sc.variants();
+        assert_eq!(v.len(), 6);
+        assert_eq!(v[0].0, "seed=1, a.b=-5");
+        assert_eq!(v[0].1, 1);
+        assert_eq!(v[5].2, vec![("a.b".to_string(), 5.0)]);
+        let a = &sc.rules[0].actions;
+        assert_eq!(a[0], Action::Set("engine.stall_s".into(), Value::Num(0.3)));
+        assert_eq!(a[1], Action::Set("engine.stall_cycles".into(), Value::Num(18.0)));
+        assert_eq!(a[2], Action::Set("engine.restart".into(), Value::Num(0.5)));
+        assert_eq!(a[3], Action::Set("engine.restart".into(), Value::Num(2.0)));
+        assert!(parse("at 1s: stall engine 1.5 cycles; end").is_ok());
+        assert!(parse("at 1s: stall engine 0 cycles").is_err());
+        assert_eq!(parse("seed 4").unwrap().variants().len(), 1);
     }
 
     #[test]

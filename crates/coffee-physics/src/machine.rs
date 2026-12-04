@@ -76,6 +76,9 @@ pub enum ProbeMode {
     AdcDead,
     /// TMP117 not answering: no cold-junction readings arrive.
     CjDead,
+    /// Poor thermal contact (loose in its seat, no paste, air gap): the probe still follows the
+    /// body but reads low and late (`probe.partial_offset`, `probe.partial_tau`).
+    Partial,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +86,15 @@ pub enum PsMode {
     Ok,
     Disconnected,
     Stuck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValveMode {
+    Ok,
+    /// Coil open or plunger seized shut: the group never sees boiler water.
+    StuckClosed,
+    /// Plunger stuck (scale) or coil shorted on: the boiler is always open to the group.
+    StuckOpen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +121,11 @@ pub struct Faults {
     pub pump_triac: TriacMode,
     pub element_open: bool,
     pub pump_airlock: bool,
+    pub valve: ValveMode,
+    /// Probe making poor contact in its seat (`probe.fault = partial`): it reads this many C
+    /// off the body and lags it with `probe_partial_tau_s`.
+    pub probe_partial_offset_c: f64,
+    pub probe_partial_tau_s: f64,
     /// Probability per conversion of an EMI spike on the thermocouple reading, and its size
     /// (uV, either sign; ~41 uV per C at brew temperature).
     pub probe_spike_prob: f64,
@@ -124,6 +141,9 @@ impl Default for Faults {
             pump_triac: TriacMode::Ok,
             element_open: false,
             pump_airlock: false,
+            valve: ValveMode::Ok,
+            probe_partial_offset_c: -7.0,
+            probe_partial_tau_s: 30.0,
             probe_spike_prob: 0.0,
             probe_spike_uv: 800.0,
         }
@@ -132,6 +152,9 @@ impl Default for Faults {
 
 /// Pump outlet to boiler inlet: the cold water a bleeding OPV can draw back (ml, est).
 const LINE_ML: f64 = 2.0;
+/// How fast a vacuum in the boiler (headspace below 100 C) pulls water from the tank through
+/// the idle pump and its check valve (ml/s, est).
+const SUCTION_ML_S: f64 = 5.0;
 
 pub struct Machine {
     pub cfg: ModelConfig,
@@ -190,6 +213,16 @@ pub struct Machine {
     pub brew_water_c: f64,
     pub puck_resistance: f64,
     pub energy_in_j: f64,
+    /// Running totals for mass and energy bookkeeping: vapour out of the wand (g), liquid
+    /// outflow that flashed to vapour at the outlet (g), thermal expansion of the boiler water
+    /// (ml, the only way the volumetric model creates volume), and latent heat taken from
+    /// the water by boiling (J; negative for condensation).
+    pub steam_out_g: f64,
+    pub flash_out_g: f64,
+    pub expansion_ml: f64,
+    pub latent_j: f64,
+    /// The pump stroked this cycle (for the scale's vibration noise).
+    pump_stroked: bool,
     act_queue: VecDeque<Actuators>,
 
     // sensor state
@@ -259,10 +292,17 @@ impl Machine {
             brew_water_c: f64::NAN,
             puck_resistance: f64::NAN,
             energy_in_j: 0.0,
+            steam_out_g: 0.0,
+            flash_out_g: 0.0,
+            expansion_ml: 0.0,
+            latent_j: 0.0,
+            pump_stroked: false,
             act_queue: VecDeque::new(),
             tc_uv: 0,
             stuck_c: None,
-            t_board: t0,
+            // the board's steady state with the case around a boiler at t0 (not the boiler's own
+            // temperature: a hot start would put the cold junction out of range)
+            t_board: cfg.thermal.ambient_c + cfg.thermocouple.board_rise_frac * (t0 - cfg.thermal.ambient_c),
             ps_filtered: 0.0,
             ps_sum: (0.0, 0),
             ps_range: (f64::INFINITY, f64::NEG_INFINITY),
@@ -393,6 +433,41 @@ impl Machine {
         (q, if saturated { q } else { 0.0 }, r)
     }
 
+    /// Vapour mass flow (g/s) out of the open wand from a headspace at gauge pressure `p`:
+    /// choked (proportional to absolute pressure) above the critical pressure ratio, rolling
+    /// off to zero at atmospheric.
+    pub fn steam_orifice_g_s(&self, p: f64) -> f64 {
+        let pa = p.max(0.0) + water::P_ATM;
+        let r = water::P_ATM / pa;
+        const RC: f64 = 0.577; // critical pressure ratio, saturated steam (k ~ 1.13)
+        let psi = if r <= RC {
+            1.0
+        } else {
+            let z = (r - RC) / (1.0 - RC);
+            (1.0 - z * z).max(0.0).sqrt()
+        };
+        self.cfg.hydraulics.wand_steam_g_s_per_bar_abs * pa * psi
+    }
+
+    /// Every ml of water the model knows about, for conservation checks: tank, boiler liquid,
+    /// the compliance's share, tray, group headspace, puck, drip and cup (counting the cup as
+    /// water, i.e. without dissolved solids only when no puck ran), vapour that left, minus the
+    /// volume thermal expansion created.
+    pub fn water_inventory_ml(&self) -> f64 {
+        let c = self.cfg.hydraulics.compliance_ml_per_bar;
+        self.reservoir_ml
+            + self.water_ml
+            + c * self.p
+            + self.tray_ml
+            + self.head_ml
+            + self.absorbed_ml
+            + self.drip_store_g
+            + self.cup_g
+            + self.steam_out_g
+            + self.flash_out_g
+            - self.expansion_ml
+    }
+
     // --------------------------------------------------------------- stepping
 
     /// Advance one mains cycle with the given actuator commands (the engine's
@@ -406,6 +481,15 @@ impl Machine {
             Actuators::default()
         };
         self.act = act;
+        // What the valve actually does (a stuck valve ignores the command).
+        let act = Actuators {
+            valve: match self.faults.valve {
+                ValveMode::Ok => act.valve,
+                ValveMode::StuckClosed => false,
+                ValveMode::StuckOpen => true,
+            },
+            ..act
+        };
 
         if !act.valve && self.prev_valve {
             self.valve_closed_since = self.t;
@@ -442,11 +526,11 @@ impl Machine {
         self.steam_g_s = s_steam / nf;
         self.heater_w = p_heat;
         self.puck_resistance = r_last;
-        self.brew_water_c = if brew.1 > 0.0 {
-            brew.0 / brew.1
-        } else {
-            f64::NAN
-        };
+        // Held between flows: the temperature of the last water to reach the puck (NaN until
+        // the first flow).
+        if brew.1 > 0.0 {
+            self.brew_water_c = brew.0 / brew.1;
+        }
         self.cycle = self.cycle.wrapping_add(1);
     }
 
@@ -487,17 +571,32 @@ impl Machine {
         };
         let pump_live =
             pump_on && positive && !self.faults.pump_airlock && self.reservoir_ml > 1.0;
+        if pump_on && positive {
+            self.pump_stroked = true;
+        }
+        let valve_open = act.valve;
 
         for i in 0..n {
             let th = self.cfg.thermal.clone();
             let hy = self.cfg.hydraulics.clone();
             let cap = th.boiler_capacity_ml;
-            let has_head = self.water_ml < cap - 0.5;
+            let c = hy.compliance_ml_per_bar.max(1e-3);
+            // Vapour headspace at the top of the boiler (ml). With any headspace the boiler
+            // is a two-phase vessel and its pressure is the water's saturation pressure; with
+            // none it is liquid-full and the pressure comes from the compliance. Both meet at
+            // p_sat, so the state moves continuously between them (no switching hysteresis).
+            let void_before = (cap - self.water_ml).max(0.0);
+            let two_phase = void_before > 1e-9;
             let p_sat = water::p_sat_gauge(self.t_water);
-            if has_head {
+            if two_phase {
                 self.p = p_sat;
             }
             let p = self.p;
+            // Liquid leaving to atmosphere above 100 C partly flashes: quality x = cp (T - 100) / h_fg.
+            // The two-phase mixture chokes the outlet: homogeneous flow through the same
+            // resistance carries ~1/sqrt(1 + x v_fg / v_l) of the liquid mass flow.
+            let x_flash = water::flash_quality(self.t_water);
+            let flash_div = (1.0 + x_flash * water::V_FG_ATM).sqrt();
 
             // Flows.
             let theta = PI * (i as f64 + 0.5) / n as f64;
@@ -507,19 +606,40 @@ impl Machine {
                 0.0
             };
             let q_opv = self.opv_flow(p);
-            let (q_group, q_bev, r) = if act.valve {
+            let (mut q_group, mut q_bev, r) = if valve_open {
                 self.group_flow(p)
             } else {
                 (0.0, 0.0, f64::NAN)
             };
+            let to_air = valve_open && (!self.portafilter_attached || !self.puck_present);
+            if to_air {
+                q_group /= flash_div;
+                q_bev /= flash_div;
+            }
             *r_last = r;
-            let q_wand = if self.wand_open && !has_head {
-                p / hy.wand_liquid_r
+            // The wand's pickup is at the top of the boiler: water while liquid-full, steam once
+            // a headspace forms, blended over the first `wand_pickup_ml` of it.
+            let f_steam = (void_before / hy.wand_pickup_ml.max(1e-3)).clamp(0.0, 1.0);
+            let (mut q_wand, steam) = if self.wand_open {
+                (
+                    (1.0 - f_steam) * p.max(0.0) / hy.wand_liquid_r.max(1e-6) / flash_div,
+                    f_steam * self.steam_orifice_g_s(p),
+                )
             } else {
-                0.0
+                (0.0, 0.0)
             };
-            let steam = if self.wand_open && has_head {
-                hy.wand_vapor_g_s_per_bar * p_sat
+            // The group draws from the bottom: no more liquid than the boiler holds.
+            if self.water_ml < 2.0 {
+                let k = (self.water_ml / 2.0).max(0.0);
+                q_group *= k;
+                q_bev *= k;
+                q_wand *= k;
+            }
+            let steam = steam.min(self.water_ml.max(0.0) / dt);
+            // A headspace below 100 C is under vacuum: water is drawn in from the tank
+            // through the idle pump until it is gone.
+            let q_suck = if two_phase && p_sat <= 0.0 && self.reservoir_ml > 1.0 {
+                (void_before / dt).min(SUCTION_ML_S)
             } else {
                 0.0
             };
@@ -539,9 +659,9 @@ impl Machine {
                 let back = (-net * dt).min(self.line_cold_ml);
                 self.line_cold_ml -= back;
                 -back / dt
-            };
+            } + q_suck;
 
-            // Thermal expansion of the water (only matters when liquid-full).
+            // Thermal expansion of the water.
             let t_w_before = self.t_water;
 
             // ---- thermal ----
@@ -550,7 +670,8 @@ impl Machine {
             let c_pf = th.portafilter_mass_kg * th.portafilter_cp;
             let wet = (self.water_ml / cap).clamp(0.05, 1.0);
             let h_bw =
-                (th.h_boiler_water_w_k + th.h_flow_gain_w_k_per_ml_s * (q_group + q_wand)) * wet;
+                (th.h_boiler_water_w_k + th.h_flow_gain_w_k_per_ml_s * (q_group + q_wand + steam))
+                    * wet;
             let q_bw = h_bw * (self.t_body - self.t_water);
             let h_bpf = if self.portafilter_attached {
                 th.h_boiler_portafilter_w_k
@@ -573,6 +694,7 @@ impl Machine {
 
             let d_body =
                 (p_heat - q_bw - th.loss_boiler_w_k * (self.t_body - th.ambient_c) - q_bpf) / c_b;
+            // Steam leaving takes its latent heat from the water it boiled off.
             let d_water = (q_bw + inflow * CP * (t_in - self.t_water) - steam * H_FG) / c_w;
             let pf_loss = if self.portafilter_attached {
                 th.loss_portafilter_w_k
@@ -584,39 +706,70 @@ impl Machine {
             self.t_water += d_water * dt;
             self.t_pf += d_pf * dt;
             self.energy_in_j += p_heat * dt;
+            self.latent_j += steam * H_FG * dt;
 
             // ---- hydraulics ----
-            if has_head {
-                // Pressure set by vapour; liquid in/out changes the level.
-                self.water_ml += (net - q_group - q_wand) * dt - steam * dt;
-                self.water_ml = self.water_ml.clamp(0.0, cap);
-            } else {
-                let q_exp =
-                    water::beta(self.t_water) * self.water_ml * (self.t_water - t_w_before) / dt;
-                let c = hy.compliance_ml_per_bar.max(1e-3);
-                let seep = hy.seep_ml_s_per_bar * self.p.max(0.0);
-                self.p += (net - q_group - q_wand + q_exp - seep) / c * dt;
-                // Seepage leaks back through the pump's check valve into the tank.
-                self.reservoir_ml += seep * dt;
-                let p_floor = water::p_sat_gauge(self.t_water);
-                if self.p < p_floor {
-                    self.p = p_floor;
-                }
-                if self.p < 0.0 {
-                    self.p = 0.0;
-                }
-            }
-            self.reservoir_ml -= net * dt;
+            let q_exp = water::beta(self.t_water) * self.water_ml * (self.t_water - t_w_before) / dt;
+            self.expansion_ml += q_exp * dt;
+            let seep = hy.seep_ml_s_per_bar * self.p.max(0.0);
+            // Seepage leaks back through the pump's check valve into the tank.
+            self.reservoir_ml += seep * dt;
+            self.reservoir_ml -= (net + q_suck) * dt;
             if self.reservoir_ml < 0.0 {
                 self.reservoir_ml = 0.0;
             }
+            // Liquid volume change of the boiler side over the substep.
+            let dv = (net + q_suck - q_group - q_wand - steam + q_exp - seep) * dt;
+            if two_phase {
+                // Pressure follows saturation; the compliance gives back (or takes) c * dp_sat.
+                let p_new = water::p_sat_gauge(self.t_water);
+                let w = self.water_ml + dv - c * (p_new - self.p);
+                if w > cap {
+                    // Headspace refilled: the rest compresses the liquid-full boiler.
+                    self.water_ml = cap;
+                    self.p = p_new + (w - cap) / c;
+                } else {
+                    self.water_ml = w.max(0.0);
+                    self.p = p_new;
+                }
+            } else {
+                let mut p_new = self.p + dv / c;
+                let p_floor = water::p_sat_gauge(self.t_water);
+                if p_new < p_floor {
+                    // Drawn below saturation: the shortfall boils off into a headspace.
+                    let short = (p_floor - p_new) * c;
+                    p_new = p_floor;
+                    self.water_ml -= short;
+                }
+                if p_new < 0.0 {
+                    // Below 100 C (contraction while cooling): the vacuum draws water in
+                    // from the tank through the idle pump.
+                    let short = -p_new * c;
+                    p_new = 0.0;
+                    let drawn = short.min(self.reservoir_ml);
+                    self.reservoir_ml -= drawn;
+                    self.t_water += drawn * (t_in - self.t_water) / self.water_ml.max(1.0);
+                    self.water_ml -= short - drawn;
+                }
+                self.p = p_new;
+            }
+            // Vapour that fills (or leaves) the headspace boils off (or condenses into) the water.
+            let void_after = (cap - self.water_ml).max(0.0);
+            let latent = water::rho_vapour(self.t_water) * (void_after - void_before) * H_FG;
+            self.t_water -= latent / ((self.water_ml.max(1.0)) * CP);
+            self.latent_j += latent;
+            self.steam_out_g += steam * dt;
+            // Liquid flashing at the outlet: x leaves as vapour, the rest lands in the tray.
+            let liquid_out = (q_wand + if to_air { q_group } else { 0.0 }) * dt;
+            self.flash_out_g += liquid_out * x_flash;
+            let (q_group_tray, q_wand_tray) = (q_group * (1.0 - x_flash), q_wand * (1.0 - x_flash));
 
             // ---- group / puck ----
-            if act.valve {
+            if valve_open {
                 if !self.portafilter_attached {
-                    self.tray_ml += q_group * dt;
+                    self.tray_ml += q_group_tray * dt;
                 } else if !self.puck_present {
-                    self.drip_store_g += q_group * dt;
+                    self.drip_store_g += q_group_tray * dt;
                 } else {
                     let k = self.cfg.puck.clone();
                     let mut vin = q_group * dt;
@@ -645,11 +798,15 @@ impl Machine {
             if self.portafilter_attached {
                 self.cup_g += out;
             }
-            self.tray_ml += q_wand * dt;
+            self.tray_ml += q_wand_tray * dt;
 
             // Probe lag.
             let (target, tau_p) = match self.faults.probe {
                 ProbeMode::Detached => (th.chassis_air_c, 20.0),
+                ProbeMode::Partial => (
+                    self.t_body + self.faults.probe_partial_offset_c,
+                    self.faults.probe_partial_tau_s,
+                ),
                 _ => (self.t_body, self.cfg.thermocouple.tau_s),
             };
             self.t_probe += (target - self.t_probe) * (dt / tau_p.max(1e-3)).min(1.0);
@@ -677,9 +834,9 @@ impl Machine {
 
         // Protective devices on the boiler body.
         let h = &self.cfg.heater;
-        if self.t_body >= h.cutoff_open_c {
+        if self.t_body >= h.cutoff_open_c + h.cutoff_tolerance_c {
             self.thermostat_open = true;
-        } else if self.t_body <= h.cutoff_close_c {
+        } else if self.t_body <= h.cutoff_close_c + h.cutoff_tolerance_c {
             self.thermostat_open = false;
         }
         if self.t_body >= h.thermal_fuse_c {
@@ -722,7 +879,7 @@ impl Machine {
             ProbeMode::Open => 90_000.0 + noise,
             ProbeMode::Short => noise,
             ProbeMode::Reversed => -self.tc_emf_uv(probe) + noise,
-            ProbeMode::Ok | ProbeMode::Detached | ProbeMode::CjDead => {
+            ProbeMode::Ok | ProbeMode::Detached | ProbeMode::CjDead | ProbeMode::Partial => {
                 let mut v = self.tc_emf_uv(probe) + noise;
                 if self.faults.probe_spike_prob > 0.0 && self.rng.r#gen::<f64>() < self.faults.probe_spike_prob {
                     // a burst of interference corrupting the conversion
@@ -804,7 +961,12 @@ impl Machine {
                 .find(|(t, _)| *t <= want)
                 .map(|x| x.1)
                 .unwrap_or(0.0);
-            let noisy = g + self.gauss(sc.noise_g);
+            let sigma = if self.pump_stroked {
+                (sc.noise_g * sc.noise_g + sc.vibration_noise_g * sc.vibration_noise_g).sqrt()
+            } else {
+                sc.noise_g
+            };
+            let noisy = g + self.gauss(sigma);
             let q = if sc.resolution_g > 0.0 {
                 (noisy / sc.resolution_g).round() * sc.resolution_g
             } else {
@@ -824,6 +986,7 @@ impl Machine {
         self.pressure_pp_mv = self.make_pressure_pp_mv();
         self.ps_sum = (0.0, 0);
         self.update_scale();
+        self.pump_stroked = false;
         let mut inputs = 0;
         if self.switch_power {
             inputs |= input::POWER;
@@ -860,7 +1023,7 @@ impl Machine {
         ("boiler.water_temp", "C"),
         ("boiler.water_ml", "ml"),
         ("portafilter.temp", "C"),
-        ("brew.water_temp", "C"),
+        ("brew.water_temp", "C (last water to reach the puck; held between flows)"),
         ("probe.temp", "C"),
         ("tc.uv", "uV"),
         ("board.temp", "C"),
@@ -878,9 +1041,15 @@ impl Machine {
         ("tray.ml", "ml"),
         ("reservoir.ml", "ml"),
         ("steam.flow", "g/s"),
+        ("steam.total_g", "g (vapour out of the wand)"),
+        ("flash.total_g", "g (outflow flashed to vapour at the outlet)"),
+        ("wand.flow", "ml/s (liquid out of the wand)"),
+        ("boiler.headspace_ml", "ml"),
+        ("valve.flowing", "bool (the valve's real position)"),
         ("heater.power", "W"),
         ("heater.energy", "kJ"),
         ("heater.on", "bool"),
+        ("heater.commanded", "bool (what the engine asked for this cycle)"),
         ("pump.on", "bool"),
         ("valve.open", "bool"),
         ("thermostat.open", "bool"),
@@ -931,9 +1100,15 @@ impl Machine {
             "tray.ml" => self.tray_ml,
             "reservoir.ml" => self.reservoir_ml,
             "steam.flow" => self.steam_g_s,
+            "steam.total_g" => self.steam_out_g,
+            "flash.total_g" => self.flash_out_g,
+            "wand.flow" => self.q_wand,
+            "boiler.headspace_ml" => (self.cfg.thermal.boiler_capacity_ml - self.water_ml).max(0.0),
+            "valve.flowing" => b(self.prev_valve),
             "heater.power" => self.heater_w,
             "heater.energy" => self.energy_in_j / 1000.0,
             "heater.on" => b(self.heater_w > 0.0),
+            "heater.commanded" => b(self.act.heater),
             "pump.on" => b(self.act.pump),
             "valve.open" => b(self.act.valve),
             "thermostat.open" => b(self.thermostat_open),
@@ -966,7 +1141,10 @@ impl Machine {
         ("puck.channel", "R multiplier, 0.5"),
         ("reservoir.ml", "ml"),
         ("cup.mass", "g"),
-        ("probe.fault", "ok|open|reversed|short|detached|stuck|adc_dead|cj_dead"),
+        ("probe.fault", "ok|open|reversed|short|detached|stuck|adc_dead|cj_dead|partial"),
+        ("probe.partial_offset", "C, reading error of a `partial` probe (default -7)"),
+        ("probe.partial_tau", "s, lag of a `partial` probe (default 30)"),
+        ("valve.fault", "ok|stuck_closed|stuck_open"),
         ("probe.spikes", "prob/conversion, 0.03"),
         ("probe.spike_uv", "spike size, uV (default 800, ~20 C)"),
         ("pressure_sensor.fault", "ok|disconnected|stuck"),
@@ -997,6 +1175,16 @@ impl Machine {
                 self.cup_g = v.as_num()?;
                 self.drip_store_g = 0.0;
             }
+            "probe.partial_offset" => self.faults.probe_partial_offset_c = v.as_num()?,
+            "probe.partial_tau" => self.faults.probe_partial_tau_s = v.as_num()?.max(0.01),
+            "valve.fault" => {
+                self.faults.valve = match v.as_word().as_str() {
+                    "ok" | "none" => ValveMode::Ok,
+                    "stuck_closed" => ValveMode::StuckClosed,
+                    "stuck_open" => ValveMode::StuckOpen,
+                    w => bail!("unknown valve.fault `{w}`"),
+                }
+            }
             "probe.spikes" => self.faults.probe_spike_prob = v.as_num()?.clamp(0.0, 1.0),
             "probe.spike_uv" => self.faults.probe_spike_uv = v.as_num()?.clamp(0.0, 100_000.0),
             "probe.fault" => {
@@ -1009,6 +1197,7 @@ impl Machine {
                     "stuck" => ProbeMode::Stuck,
                     "adc_dead" => ProbeMode::AdcDead,
                     "cj_dead" => ProbeMode::CjDead,
+                    "partial" => ProbeMode::Partial,
                     w => bail!("unknown probe.fault `{w}`"),
                 };
             }

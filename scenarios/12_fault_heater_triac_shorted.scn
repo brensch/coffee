@@ -1,13 +1,18 @@
-name "Heater triac fails shorted: software flags runaway, hardware cutout holds"
+name "Heater SSR fails shorted: software flags runaway, the steam thermostat holds"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 20min
+sweep model heater.cutoff_tolerance_c = -5, 0, 5
 # v50: the controller is always on and boots into standby; the user turns the machine on.
 at 100ms: power on
 
 when engine.state == ready for 20s as warm: set heater_triac.fault = stuck_on
+when engine.faults has temp_runaway or engine.faults has over_temp as caught: mark "caught"
 
-expect eventually engine.faults has temp_runaway or engine.faults has over_temp from warm by warm+120s
-# Software cannot open a shorted triac; the bimetal cutout must cap the boiler.
-expect always boiler.temp < 175
+# Software cannot open a shorted SSR: here the stock steam thermostat (145 C, in series) IS the
+# protection, and the thermal fuse (184 C) must never be needed. The firmware's job is to report
+# it quickly and stop asking for heat.
+expect eventually engine.faults has temp_runaway or engine.faults has over_temp from warm by warm+60s
+expect always heater.commanded == 0 from caught+0.1s
+expect always engine.state == fault from caught+0.1s
 expect eventually thermostat.open == 1 from warm
 expect never fuse.blown == 1

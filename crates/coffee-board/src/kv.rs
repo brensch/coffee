@@ -10,9 +10,14 @@
 //!
 //! Writes never touch flash directly. `Storage::save` only updates a RAM map of
 //! dirty keys, so the node can save from inside the control loop at no cost.
-//! A low-priority task calls [`Kv::flush_one`] later, while the machine is idle.
+//! A low-priority task calls [`SharedKv::flush_one`] later, while the machine is idle.
 //! On the C6 an erase stalls the CPU (and so every interrupt) for tens of
 //! milliseconds, so it must not happen mid-shot. Reads fall through to flash.
+//!
+//! The store is split in two ([`SharedKv`]): the RAM index (pending writes, key list),
+//! behind a critical section held only for a map operation, and the flash map, behind an
+//! async lock that only low-priority tasks wait on. No critical section is held across
+//! flash I/O, and a key that doesn't exist is answered from the index without any flash read.
 //!
 //! When the map fills up, the oldest persisted shot is evicted and the write
 //! retried; shots are the only thing that grows without bound.
@@ -24,7 +29,11 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::ops::Range;
+use critical_section::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex as AsyncMutex;
 use embedded_storage::nor_flash::{ErrorType, NorFlash, ReadNorFlash};
 use sequential_storage::cache::{Cache, Uncached};
 use sequential_storage::map::{MapConfig, MapStorage};
@@ -112,14 +121,98 @@ fn map_err<E: core::fmt::Debug>(e: sequential_storage::Error<E>) -> KvError {
     }
 }
 
-pub struct Kv<F: NorFlash> {
-    /// `None` only while `with_flash` lends the flash out.
-    map: Option<Map<F>>,
-    range: Range<u32>,
-    /// Pending writes (None = delete), applied by `flush_one`.
+/// The RAM side of the store: pending writes and the index of live keys. Never touches
+/// flash, so it can sit behind a short critical section that the control loop may take.
+#[derive(Default)]
+pub struct KvIndex {
+    /// Pending writes (None = delete), applied by `flush_one`. An entry stays here until its
+    /// value is on flash, so reads never miss it mid-flush.
     dirty: BTreeMap<String, Option<Vec<u8>>>,
     /// Every live user-visible key (flash ∪ dirty, minus deletions).
     keys: BTreeSet<String>,
+}
+
+impl KvIndex {
+    pub fn put(&mut self, key: &str, data: &[u8]) {
+        self.keys.insert(key.to_string());
+        self.dirty.insert(key.to_string(), Some(data.to_vec()));
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.keys.remove(key);
+        self.dirty.insert(key.to_string(), None);
+    }
+
+    pub fn list(&self, prefix: &str) -> Vec<String> {
+        self.keys.range(prefix.to_string()..).take_while(|k| k.starts_with(prefix)).cloned().collect()
+    }
+
+    pub fn pending(&self) -> usize {
+        self.dirty.len()
+    }
+
+    /// Answer a read from RAM if possible: `Some(value)` (a pending write, or `None` for a key
+    /// that doesn't exist), or `None` when only flash has it.
+    pub fn lookup(&self, key: &str) -> Option<Option<Vec<u8>>> {
+        if let Some(d) = self.dirty.get(key) {
+            return Some(d.clone());
+        }
+        if !self.keys.contains(key) {
+            return Some(None);
+        }
+        None
+    }
+
+    fn next_dirty(&self) -> Option<(String, Option<Vec<u8>>)> {
+        self.dirty.first_key_value().map(|(k, v)| (k.clone(), v.clone()))
+    }
+
+    /// `val` for `key` is on flash: drop the pending entry, unless it was replaced meanwhile.
+    fn settle(&mut self, key: &str, val: &Option<Vec<u8>>) {
+        if self.dirty.get(key) == Some(val) {
+            self.dirty.remove(key);
+        }
+    }
+
+    /// The oldest shot other than `except`, taken out of the index (to be deleted for space).
+    fn take_victim(&mut self, except: &str) -> Option<String> {
+        let old = self.list(SHOT_PREFIX).into_iter().find(|k| k != except)?;
+        self.keys.remove(&old);
+        self.dirty.remove(&old);
+        Some(old)
+    }
+
+    /// Shots beyond `KEEP_SHOTS`, oldest first, taken out of the index.
+    fn trim_victims(&mut self) -> Vec<String> {
+        let shots = self.list(SHOT_PREFIX);
+        let n = shots.len().saturating_sub(KEEP_SHOTS);
+        let victims: Vec<String> = shots.into_iter().take(n).collect();
+        for k in &victims {
+            self.keys.remove(k);
+        }
+        victims
+    }
+}
+
+type IndexCell = Mutex<RefCell<KvIndex>>;
+
+fn with_index<R>(index: &IndexCell, f: impl FnOnce(&mut KvIndex) -> R) -> R {
+    critical_section::with(|cs| f(&mut index.borrow_ref_mut(cs)))
+}
+
+/// The flash side of the store: the `sequential-storage` map. Every method may erase or
+/// program flash, so callers must hold it exclusively (see [`SharedKv`]).
+pub struct KvFlash<F: NorFlash> {
+    /// `None` only while `with_flash` lends the flash out.
+    map: Option<Map<F>>,
+    range: Range<u32>,
+}
+
+/// Single-owner store: the RAM index and the flash map together (tests, host tools, and
+/// the firmware's start-up before the store is shared).
+pub struct Kv<F: NorFlash> {
+    index: IndexCell,
+    flash: KvFlash<F>,
 }
 
 impl<F: NorFlash> Kv<F>
@@ -130,35 +223,82 @@ where
     /// A corrupted map is erased (settings are lost, the machine still works).
     pub fn open(flash: F, range: Range<u32>) -> Result<Self, KvError> {
         let cfg = MapConfig::try_new(range.clone()).map_err(|e| KvError::Other(format!("{e:?}")))?;
-        let mut kv = Kv {
-            map: Some(MapStorage::new(Blocking(flash), cfg, Cache::new_uncached())),
-            range: range.clone(),
-            dirty: BTreeMap::new(),
-            keys: BTreeSet::new(),
-        };
+        let mut fl = KvFlash { map: Some(MapStorage::new(Blocking(flash), cfg, Cache::new_uncached())), range };
         // A power cut mid-write or mid-erase leaves a page half done. Listing all items doesn't
         // run sequential-storage's repair, but a single fetch does: so on "corrupted", let a fetch
         // repair the map and list again. Only a map that is still corrupted after repair (real
         // flash damage) is erased, and then the machine keeps working with default settings.
         let mut tries = 0;
-        loop {
-            match kv.index() {
-                Ok(()) => break,
+        let keys = loop {
+            match fl.index() {
+                Ok(keys) => break keys,
                 Err(KvError::Corrupted) if tries < 3 => {
                     tries += 1;
-                    let _ = kv.fetch_raw("\u{2}repair");
+                    let _ = fl.fetch_raw("\u{2}repair");
                 }
                 Err(KvError::Corrupted) => {
-                    embassy_futures::block_on(kv.m().erase_all()).map_err(map_err)?;
-                    kv.keys.clear();
-                    break;
+                    embassy_futures::block_on(fl.m().erase_all()).map_err(map_err)?;
+                    break BTreeSet::new();
                 }
                 Err(e) => return Err(e),
             }
-        }
-        Ok(kv)
+        };
+        Ok(Kv { index: Mutex::new(RefCell::new(KvIndex { dirty: BTreeMap::new(), keys })), flash: fl })
     }
 
+    /// Lend the raw flash (for OTA writes outside the map's range), then rebuild the map.
+    pub fn with_flash<R>(&mut self, f: impl FnOnce(&mut F) -> R) -> R {
+        self.flash.with_flash(f)
+    }
+
+    /// Read a value (pending writes first, then flash).
+    pub fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+        match with_index(&self.index, |i| i.lookup(key)) {
+            Some(v) => v,
+            None => self.flash.read_value(key),
+        }
+    }
+
+    /// Queue a write. Takes effect for `get`/`list` at once, on flash at the next flush.
+    pub fn put(&mut self, key: &str, data: &[u8]) {
+        with_index(&self.index, |i| i.put(key, data))
+    }
+
+    /// Queue a delete.
+    pub fn remove(&mut self, key: &str) {
+        with_index(&self.index, |i| i.remove(key))
+    }
+
+    pub fn list(&self, prefix: &str) -> Vec<String> {
+        with_index(&self.index, |i| i.list(prefix))
+    }
+
+    pub fn pending(&self) -> usize {
+        with_index(&self.index, |i| i.pending())
+    }
+
+    /// Write one pending key to flash. Returns `Ok(false)` when nothing was pending.
+    pub fn flush_one(&mut self) -> Result<bool, KvError> {
+        self.flash.flush_one(&self.index)
+    }
+
+    /// Flush everything (tests and host tools; the firmware flushes key by key).
+    pub fn flush_all(&mut self) -> Result<(), KvError> {
+        while self.flush_one()? {}
+        Ok(())
+    }
+
+    /// Split into the shared form: the index behind a short critical section, the flash
+    /// behind an async lock.
+    pub fn into_shared(self) -> SharedKv<F> {
+        SharedKv { index: self.index, flash: AsyncMutex::new(self.flash) }
+    }
+}
+
+impl<F: NorFlash> KvFlash<F>
+where
+    F::Error: core::fmt::Debug,
+{
     fn m(&mut self) -> &mut Map<F> {
         self.map.as_mut().expect("flash lent out")
     }
@@ -172,7 +312,7 @@ where
         r
     }
 
-    fn index(&mut self) -> Result<(), KvError> {
+    fn index(&mut self) -> Result<BTreeSet<String>, KvError> {
         let mut buf = vec![0u8; BUF];
         let mut keys = BTreeSet::new();
         embassy_futures::block_on(async {
@@ -191,8 +331,7 @@ where
             }
             Ok::<(), KvError>(())
         })?;
-        self.keys = keys;
-        Ok(())
+        Ok(keys)
     }
 
     fn fetch_raw(&mut self, key: &str) -> Result<Option<Vec<u8>>, KvError> {
@@ -210,14 +349,6 @@ where
         embassy_futures::block_on(self.m().store_item(&mut buf, &k, &data)).map_err(map_err)
     }
 
-    /// Read a value (pending writes first, then flash).
-    pub fn get(&mut self, key: &str) -> Option<Vec<u8>> {
-        if let Some(d) = self.dirty.get(key) {
-            return d.clone();
-        }
-        self.read_value(key)
-    }
-
     /// Read a committed value from flash: the head names its generation and CRC; a missing
     /// chunk or a CRC mismatch means "no value" (never a torn one).
     fn read_value(&mut self, key: &str) -> Option<Vec<u8>> {
@@ -228,63 +359,35 @@ where
         let n = head[0] as usize;
         let generation = u32::from_le_bytes(head[1..5].try_into().ok()?);
         let crc = u32::from_le_bytes(head[5..9].try_into().ok()?);
-        let mut out = head[HEAD..].to_vec();
+        let mut out = Vec::with_capacity((head.len() - HEAD) + n.saturating_sub(1) * CHUNK);
+        out.extend_from_slice(&head[HEAD..]);
         for i in 1..n {
             out.extend(self.fetch_raw(&chunk_key(key, generation, i)).ok()??);
         }
         (crc32(&out) == crc).then_some(out)
     }
 
-    /// Queue a write. Takes effect for `get`/`list` at once, on flash at the next flush.
-    pub fn put(&mut self, key: &str, data: &[u8]) {
-        self.keys.insert(key.to_string());
-        self.dirty.insert(key.to_string(), Some(data.to_vec()));
-    }
-
-    /// Queue a delete.
-    pub fn remove(&mut self, key: &str) {
-        self.keys.remove(key);
-        self.dirty.insert(key.to_string(), None);
-    }
-
-    pub fn list(&self, prefix: &str) -> Vec<String> {
-        self.keys.range(prefix.to_string()..).take_while(|k| k.starts_with(prefix)).cloned().collect()
-    }
-
-    pub fn pending(&self) -> usize {
-        self.dirty.len()
-    }
-
-    /// Write one pending key to flash. Returns `Ok(false)` when nothing was pending.
-    pub fn flush_one(&mut self) -> Result<bool, KvError> {
-        let Some((key, val)) = self.dirty.pop_first() else {
+    /// Write the first pending key of `index` to flash. Returns `Ok(false)` when nothing was
+    /// pending. The index is only touched briefly, between flash operations.
+    fn flush_one(&mut self, index: &IndexCell) -> Result<bool, KvError> {
+        let Some((key, val)) = with_index(index, |i| i.next_dirty()) else {
             return Ok(false);
         };
-        let r = match &val {
-            Some(data) => self.write_chunks(&key, data),
-            None => self.delete_value(&key),
-        };
-        match r {
-            Ok(()) => {
-                if val.is_some() && key.starts_with(SHOT_PREFIX) {
-                    self.trim_shots();
-                }
-                Ok(true)
-            }
-            Err(e) => {
-                self.dirty.insert(key, val); // keep it for the next attempt
-                Err(e)
+        match &val {
+            Some(data) => self.write_chunks(&key, data, &mut |except| with_index(index, |i| i.take_victim(except)))?,
+            None => self.delete_value(&key)?,
+        }
+        with_index(index, |i| i.settle(&key, &val));
+        if val.is_some() && key.starts_with(SHOT_PREFIX) {
+            for k in with_index(index, |i| i.trim_victims()) {
+                let _ = self.delete_value(&k);
             }
         }
+        Ok(true)
     }
 
-    /// Flush everything (used before a reboot).
-    pub fn flush_all(&mut self) -> Result<(), KvError> {
-        while self.flush_one()? {}
-        Ok(())
-    }
-
-    fn write_chunks(&mut self, key: &str, data: &[u8]) -> Result<(), KvError> {
+    /// `victim(except)` names (and un-indexes) a shot to delete when the map is full.
+    fn write_chunks(&mut self, key: &str, data: &[u8], victim: &mut dyn FnMut(&str) -> Option<String>) -> Result<(), KvError> {
         let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[][..]] } else { data.chunks(CHUNK).collect() };
         if chunks.len() > 255 {
             return Err(KvError::Other("value too large".into()));
@@ -315,11 +418,10 @@ where
                 }
             }
             match r {
-                Err(KvError::Full) if attempt < 3 => {
-                    if !self.evict_oldest_shot(key)? {
-                        return Err(KvError::Full);
-                    }
-                }
+                Err(KvError::Full) if attempt < 3 => match victim(key) {
+                    Some(old) => self.delete_value(&old)?,
+                    None => return Err(KvError::Full),
+                },
                 other => return other,
             }
         }
@@ -338,25 +440,84 @@ where
         }
         Ok(())
     }
+}
 
-    fn evict_oldest_shot(&mut self, except: &str) -> Result<bool, KvError> {
-        let Some(old) = self.list(SHOT_PREFIX).into_iter().find(|k| k != except) else {
-            return Ok(false);
-        };
-        self.keys.remove(&old);
-        self.dirty.remove(&old);
-        self.delete_value(&old)?;
-        Ok(true)
+/// The flash is held by someone else right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy;
+
+/// The store shared between tasks of different priorities (the firmware's form).
+///
+/// - The RAM index (pending writes, key list) is behind a critical section held only for
+///   a map operation, never across flash I/O: `put`, `remove`, `list`, `pending` and
+///   `lookup` are cheap and safe from the control loop.
+/// - The flash map is behind an async lock. Flash work (`get` of a value that is only on
+///   flash, `flush_one`, `with_flash`) awaits it, so low-priority tasks queue up behind each
+///   other without disabling interrupts for a whole operation (each single flash command
+///   still runs with the cache off, inside esp-storage). The control loop must never await
+///   it: it uses `try_get`, which reports [`Busy`] instead of waiting.
+pub struct SharedKv<F: NorFlash> {
+    index: IndexCell,
+    flash: AsyncMutex<CriticalSectionRawMutex, KvFlash<F>>,
+}
+
+impl<F: NorFlash> SharedKv<F>
+where
+    F::Error: core::fmt::Debug,
+{
+    pub fn put(&self, key: &str, data: &[u8]) {
+        with_index(&self.index, |i| i.put(key, data))
     }
 
-    fn trim_shots(&mut self) {
-        let shots = self.list(SHOT_PREFIX);
-        if shots.len() > KEEP_SHOTS {
-            for k in &shots[..shots.len() - KEEP_SHOTS] {
-                self.keys.remove(k);
-                let _ = self.delete_value(k);
-            }
+    pub fn remove(&self, key: &str) {
+        with_index(&self.index, |i| i.remove(key))
+    }
+
+    pub fn list(&self, prefix: &str) -> Vec<String> {
+        with_index(&self.index, |i| i.list(prefix))
+    }
+
+    pub fn pending(&self) -> usize {
+        with_index(&self.index, |i| i.pending())
+    }
+
+    /// A read answered from RAM, if it can be (see [`KvIndex::lookup`]).
+    pub fn lookup(&self, key: &str) -> Option<Option<Vec<u8>>> {
+        with_index(&self.index, |i| i.lookup(key))
+    }
+
+    /// Read a value, waiting for the flash if another task holds it. Not for the control loop.
+    pub async fn get(&self, key: &str) -> Option<Vec<u8>> {
+        if let Some(v) = self.lookup(key) {
+            return v;
         }
+        let mut f = self.flash.lock().await;
+        match self.lookup(key) {
+            Some(v) => v, // written or deleted while we waited
+            None => f.read_value(key),
+        }
+    }
+
+    /// Read a value without ever waiting: RAM first; flash only if nobody holds it.
+    pub fn try_get(&self, key: &str) -> Result<Option<Vec<u8>>, Busy> {
+        if let Some(v) = self.lookup(key) {
+            return Ok(v);
+        }
+        let mut f = self.flash.try_lock().map_err(|_| Busy)?;
+        Ok(match self.lookup(key) {
+            Some(v) => v,
+            None => f.read_value(key),
+        })
+    }
+
+    /// Write one pending key to flash. Returns `Ok(false)` when nothing was pending.
+    pub async fn flush_one(&self) -> Result<bool, KvError> {
+        self.flash.lock().await.flush_one(&self.index)
+    }
+
+    /// Lend the raw flash (OTA, the OTA data partition), waiting for the lock.
+    pub async fn with_flash<R>(&self, f: impl FnOnce(&mut F) -> R) -> R {
+        self.flash.lock().await.with_flash(f)
     }
 }
 
@@ -425,7 +586,7 @@ mod tests {
 
     /// Reopen from the same flash contents (as after a reboot).
     fn reopen(k: Kv<RamFlash>, pages: usize) -> Kv<RamFlash> {
-        let (Blocking(f), _) = k.map.unwrap().destroy();
+        let (Blocking(f), _) = k.flash.map.unwrap().destroy();
         Kv::open(f, 0..(pages * 4096) as u32).unwrap()
     }
 
@@ -487,6 +648,47 @@ mod tests {
         assert!(shots.contains(&"shots/00039.cshot".to_string()));
         assert!(!shots.contains(&"shots/00000.cshot".to_string()));
         assert_eq!(k.get("config.json").as_deref(), Some(&b"{}"[..]));
+    }
+
+    #[test]
+    fn shared_store_never_makes_the_control_loop_wait() {
+        let mut k = kv(8);
+        k.put("shots/00001.cshot", b"one");
+        k.flush_all().unwrap();
+        k.put("config.json", b"{}");
+        let s = k.into_shared();
+        // RAM answers: pending values, and keys that don't exist (no flash read at all)
+        assert_eq!(s.lookup("config.json"), Some(Some(b"{}".to_vec())));
+        assert_eq!(s.lookup("shots/99999.cshot"), Some(None));
+        assert_eq!(s.lookup("shots/00001.cshot"), None, "only flash has it");
+        // while a low-priority task holds the flash, try_get reports Busy instead of waiting,
+        // but RAM-answerable reads and writes still work
+        {
+            let _held = s.flash.try_lock().unwrap();
+            assert_eq!(s.try_get("shots/00001.cshot"), Err(Busy));
+            assert_eq!(s.try_get("shots/99999.cshot"), Ok(None));
+            s.put("active_profile", b"x");
+            assert_eq!(s.list("").len(), 3);
+        }
+        assert_eq!(s.try_get("shots/00001.cshot"), Ok(Some(b"one".to_vec())));
+        assert_eq!(embassy_futures::block_on(s.get("shots/00001.cshot")), Some(b"one".to_vec()));
+        while embassy_futures::block_on(s.flush_one()).unwrap() {}
+        assert_eq!(s.pending(), 0);
+        assert_eq!(embassy_futures::block_on(s.get("active_profile")), Some(b"x".to_vec()));
+    }
+
+    #[test]
+    fn a_write_replaced_mid_flush_stays_pending() {
+        let mut i = KvIndex::default();
+        i.put("a", b"1");
+        let (key, val) = i.next_dirty().unwrap();
+        i.put("a", b"2"); // the control loop saved again while "1" was being written
+        i.settle(&key, &val);
+        assert_eq!(i.lookup("a"), Some(Some(b"2".to_vec())));
+        assert_eq!(i.pending(), 1);
+        let (key, val) = i.next_dirty().unwrap();
+        i.settle(&key, &val);
+        assert_eq!(i.pending(), 0);
     }
 
     #[test]

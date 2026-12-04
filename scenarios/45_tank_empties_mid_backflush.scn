@@ -1,0 +1,19 @@
+name "tank runs dry during a blind-basket backflush: bounded by the brew time limit"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 14min
+model puck.grind = 500
+at 100ms: power on
+
+when engine.state == ready for 20s as warm: brew on
+when engine.state == brewing from warm as start:
+when hydraulics.pressure > 8.5 from warm as held: set reservoir.ml = 0; mark "tank empty"
+at held+180s: brew off
+
+# Not detectable from pressure: against a blind basket nothing flows out, so the circuit holds
+# ~8 bar whether or not the pump still has water (the engine's estimate can't tell a sealed
+# basket from a full one). What bounds a dry pump here is safety.max_brew_s (120 s): the brew
+# ends and the pump stops, rocker or not. Documented in docs/ARCHITECTURE.md (NO_WATER).
+expect always pump.on == 0 from start+121s
+expect always hydraulics.pressure < 10.5
+expect never cup.mass > 0.5
+expect never fuse.blown == 1

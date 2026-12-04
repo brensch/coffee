@@ -15,6 +15,15 @@ numbers below come from the uncalibrated US 120 V model (9 bar OPV).
   - pressure above target with the pump off (it can only bleed away through the puck).
 - How many phases ran. A weight stop can end a shot before the last phase.
 
+## Validation
+
+Every profile (built in, imported, uploaded or read back from flash) passes `Profile::validate`
+before it is used: every number finite, pressure targets and flow-phase pressure limits 0–11 bar
+(the engine also holds them 0.5 bar under the configured over-pressure trip), flow targets
+0–12 ml/s, flow limits 0–20 ml/s, ramps 0–300 s, exit conditions and stops in physical ranges,
+`volume_from_phase` naming a real phase, `target_resistance` 0.01–1000 bar per ml/s and `grind`
+0.05–20. All the profiles below pass.
+
 ## What the flags mean
 
 - **Adaptive v2 (GaggiMate)** is the only flagged profile. It fills at full pump for 5 s, which

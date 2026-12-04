@@ -8,11 +8,12 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::extract::ws::{Message as WsMsg, WebSocket, WebSocketUpgrade};
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::extract::Request;
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, get};
 use coffee_api::ServerMsg;
-use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 pub async fn serve(app: App) -> Result<()> {
@@ -31,11 +32,100 @@ pub async fn serve(app: App) -> Result<()> {
     // which are immutable and can be cached forever).
     let router = router
         .layer(axum::middleware::map_response(cache_headers))
-        .layer(CorsLayer::permissive());
+        .layer(axum::middleware::from_fn(guard));
     let listener = tokio::net::TcpListener::bind(&app.args.http).await?;
     eprintln!("[engine] UI + API on http://{}", app.args.http);
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+/// The same protections as the board (`coffee_board::http::check`), for a server on localhost:
+/// the API has no authentication, so a web page in the user's browser must not be able to drive
+/// it (CSRF) or reach it through a hostname it controls (DNS rebinding).
+/// - Host: an IP literal, `localhost`, or a `.local` name (or absent);
+/// - Origin, if sent: the same as Host, or a localhost origin (any port: the emulator's lab);
+/// - POST/PUT/PATCH/DELETE: `Content-Type: application/json` (a browser can't send that
+///   cross-origin without a preflight, which gets no CORS grant here).
+async fn guard(req: Request, next: Next) -> Response {
+    match check(req.method(), req.headers()) {
+        Ok(()) => next.run(req).await,
+        Err((code, why)) => (code, why).into_response(),
+    }
+}
+
+fn host_only(h: &str) -> &str {
+    if let Some(rest) = h.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("");
+    }
+    h.rsplit_once(':').map_or(h, |(a, port)| if port.chars().all(|c| c.is_ascii_digit()) { a } else { h })
+}
+
+fn local_host(h: &str) -> bool {
+    let h = host_only(h).to_ascii_lowercase();
+    h == "localhost" || h.parse::<std::net::IpAddr>().is_ok() || h.ends_with(".local")
+}
+
+fn check(method: &Method, headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
+    let get = |k: header::HeaderName| headers.get(k).and_then(|v| v.to_str().ok());
+    let host = get(header::HOST);
+    if host.is_some_and(|h| !local_host(h)) {
+        return Err((StatusCode::MISDIRECTED_REQUEST, "unknown Host"));
+    }
+    if let Some(origin) = get(header::ORIGIN) {
+        let o = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://"));
+        let ok = o.is_some_and(|o| {
+            Some(o) == host || matches!(host_only(o), "localhost" | "127.0.0.1" | "::1")
+        });
+        if !ok {
+            return Err((StatusCode::FORBIDDEN, "cross-origin request refused"));
+        }
+    }
+    if matches!(*method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+        let json = get(header::CONTENT_TYPE)
+            .is_some_and(|c| c.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "send Content-Type: application/json"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(header::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn same_origin_ui_and_tools_pass() {
+        assert!(check(&Method::GET, &h(&[("host", "127.0.0.1:8080")])).is_ok());
+        assert!(check(&Method::GET, &h(&[])).is_ok());
+        let post = h(&[("host", "localhost:8080"), ("origin", "http://localhost:8080"), ("content-type", "application/json")]);
+        assert!(check(&Method::POST, &post).is_ok());
+        // the emulator's lab page on another localhost port
+        let lab = h(&[("host", "127.0.0.1:8080"), ("origin", "http://127.0.0.1:8081"), ("content-type", "application/json; charset=utf-8")]);
+        assert!(check(&Method::PUT, &lab).is_ok());
+        assert!(check(&Method::GET, &h(&[("host", "[::1]:8080")])).is_ok());
+        assert!(check(&Method::GET, &h(&[("host", "coffee.local")])).is_ok());
+    }
+
+    #[test]
+    fn csrf_and_rebinding_refused() {
+        let evil = h(&[("host", "127.0.0.1:8080"), ("origin", "https://evil.example"), ("content-type", "application/json")]);
+        assert_eq!(check(&Method::POST, &evil).unwrap_err().0, StatusCode::FORBIDDEN);
+        let simple = h(&[("host", "127.0.0.1:8080"), ("content-type", "text/plain")]);
+        assert_eq!(check(&Method::POST, &simple).unwrap_err().0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let rebound = h(&[("host", "attacker.example:8080")]);
+        assert_eq!(check(&Method::GET, &rebound).unwrap_err().0, StatusCode::MISDIRECTED_REQUEST);
+        let null = h(&[("host", "127.0.0.1:8080"), ("origin", "null")]);
+        assert!(check(&Method::GET, &null).is_err());
+    }
 }
 
 async fn cache_headers(uri: Uri, mut resp: Response) -> Response {
@@ -65,7 +155,8 @@ async fn api(State(app): State<App>, method: Method, uri: Uri, body: Bytes) -> R
         .node
         .lock()
         .unwrap()
-        .handle_http(method.as_str(), uri.path(), &body);
+        // with the query: `/api/telemetry/history?seconds=600` must reach the node as sent
+        .handle_http(method.as_str(), uri.path_and_query().map_or(uri.path(), |p| p.as_str()), &body);
     Response::builder()
         .status(StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
         .header(header::CONTENT_TYPE, "application/json")

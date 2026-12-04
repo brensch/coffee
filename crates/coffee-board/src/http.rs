@@ -22,6 +22,10 @@ pub struct Request {
     pub accepts_gzip: bool,
     /// Bytes of the head, including the blank line.
     pub head_len: usize,
+    /// `Host`, `Origin` and `Content-Type`, as sent (for [`check`]).
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,12 +69,114 @@ pub fn parse_head(buf: &[u8]) -> Result<Request, HeadError> {
             r.ws_key = Some(v.to_string());
         } else if k.eq_ignore_ascii_case("accept-encoding") {
             r.accepts_gzip = v.split(',').any(|e| e.trim().starts_with("gzip"));
+        } else if k.eq_ignore_ascii_case("host") {
+            r.host = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("origin") {
+            r.origin = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("content-type") {
+            r.content_type = Some(v.to_string());
         }
     }
     if !upgrade {
         r.ws_key = None;
     }
     Ok(r)
+}
+
+/// Why [`check`] refused a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// `Host` isn't one of the device's own names or an IP address (DNS rebinding).
+    Host,
+    /// `Origin` is another site's (cross-site request forgery).
+    Origin,
+    /// A state-changing request without the content type it needs (a cross-site form or
+    /// a no-preflight `fetch` can only send text/plain, form data or nothing).
+    ContentType,
+}
+
+impl Refusal {
+    pub fn status(self) -> u16 {
+        match self {
+            Refusal::Host | Refusal::Origin => 403,
+            Refusal::ContentType => 415,
+        }
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            Refusal::Host => "unknown Host: use the device's IP address or its .local name",
+            Refusal::Origin => "cross-origin request refused",
+            Refusal::ContentType => "state-changing requests need Content-Type: application/json",
+        }
+    }
+}
+
+/// DNS suffixes that only exist on a LAN (no attacker can own `coffee.lan`), on top of `.local`.
+const LOCAL_SUFFIXES: [&str; 6] = ["local", "lan", "home", "home.arpa", "localdomain", "internal"];
+
+/// `host` (a `Host` header value or the host part of an `Origin`) names this device: an IP
+/// literal, `name` itself, or `name` under a LAN-only suffix (`coffee.local`, `coffee.lan`...).
+/// A port is ignored.
+pub fn host_is_ours(host: &str, name: &str) -> bool {
+    let h = if let Some(rest) = host.strip_prefix('[') {
+        // [v6]:port
+        return rest.split(']').next().is_some_and(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'));
+    } else {
+        host.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(host, |(h, _)| h)
+    };
+    let h = h.strip_suffix('.').unwrap_or(h);
+    let octets: Vec<&str> = h.split('.').collect();
+    if octets.len() == 4 && octets.iter().all(|o| !o.is_empty() && o.len() <= 3 && o.parse::<u8>().is_ok()) {
+        return true;
+    }
+    if h.eq_ignore_ascii_case(name) {
+        return true;
+    }
+    let (hb, nb) = (h.as_bytes(), name.as_bytes());
+    hb.len() > nb.len() + 1
+        && hb[..nb.len()].eq_ignore_ascii_case(nb)
+        && hb[nb.len()] == b'.'
+        && LOCAL_SUFFIXES.iter().any(|s| hb[nb.len() + 1..].eq_ignore_ascii_case(s.as_bytes()))
+}
+
+/// The API has no authentication: anyone on the LAN can use it (see the firmware README). What
+/// this stops is *other web pages* using it through a LAN user's browser:
+///
+/// - `Host` must be the device's (an IP literal or `name`/`name.local`/...), or absent: a page
+///   on an attacker's domain re-pointed at the device's address (DNS rebinding) is refused;
+/// - `Origin`, when present, must be the same host as `Host` (browsers send it on every
+///   cross-origin request and on POST/PUT/DELETE, so a cross-site page is refused, including
+///   its WebSocket);
+/// - POST/PUT/PATCH/DELETE need `Content-Type: application/json` (`/api/ota`: none or
+///   `application/octet-stream`), which no cross-site form and no preflight-free `fetch` can
+///   send. There is no CORS header, so a cross-origin read is blocked by the browser too.
+pub fn check(req: &Request, name: &str) -> Result<(), Refusal> {
+    if let Some(h) = &req.host
+        && !host_is_ours(h, name)
+    {
+        return Err(Refusal::Host);
+    }
+    if let Some(o) = &req.origin {
+        let origin_host = o.split_once("://").map(|(_, h)| h.trim_end_matches('/'));
+        match (origin_host, &req.host) {
+            (Some(oh), Some(h)) if oh.eq_ignore_ascii_case(h) => {}
+            _ => return Err(Refusal::Origin),
+        }
+    }
+    if matches!(req.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
+        let media = req.content_type.as_deref().map(|c| c.split(';').next().unwrap_or("").trim());
+        let path = req.path.split('?').next().unwrap_or("");
+        let ok = match media {
+            Some(m) if m.eq_ignore_ascii_case("application/json") => true,
+            Some(m) if path == "/api/ota" => m.eq_ignore_ascii_case("application/octet-stream"),
+            None => path == "/api/ota",
+            _ => false,
+        };
+        if !ok {
+            return Err(Refusal::ContentType);
+        }
+    }
+    Ok(())
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -85,10 +191,13 @@ pub fn reason(status: u16) -> &'static str {
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        403 => "Forbidden",
         409 => "Conflict",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "",
     }
 }
@@ -100,7 +209,7 @@ pub fn response_head(status: u16, content_type: &str, len: usize, extra: &str) -
     let _ = write!(
         s,
         "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\n\
-         Access-Control-Allow-Origin: *\r\nConnection: close\r\n{extra}\r\n",
+         Connection: close\r\n{extra}\r\n",
         reason(status)
     );
     s.into_bytes()
@@ -164,6 +273,63 @@ mod tests {
             Err(HeadError::Malformed)
         );
         assert_eq!(parse_head(&[b'a'; MAX_HEAD]), Err(HeadError::TooLarge));
+    }
+
+    fn req(head: &str) -> Request {
+        parse_head(alloc::format!("{head}\r\n\r\n").as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn hosts() {
+        for ok in ["coffee.local", "COFFEE.LOCAL", "coffee.local.", "coffee", "coffee.lan:80", "192.168.1.40", "192.168.1.40:8080", "coffee.home.arpa", "[fe80::1]:80"] {
+            assert!(host_is_ours(ok, "coffee"), "{ok}");
+        }
+        for bad in ["evil.com", "cöffee.local", "coffee.lö", "coffee.evil.com", "coffee.local.evil.com", "192.168.1.400", "1.2.3", "coffeee.local", "evil.com:80", "[]", "localhost"] {
+            assert!(!host_is_ours(bad, "coffee"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn same_origin_ui_requests_pass() {
+        // what the bundled UI sends (gloo-net `.json()` sets the content type)
+        let r = req("POST /api/command HTTP/1.1\r\nHost: coffee.local\r\nOrigin: http://coffee.local\r\nContent-Type: application/json\r\nContent-Length: 2");
+        assert_eq!(check(&r, "coffee"), Ok(()));
+        let r = req("PUT /api/profile HTTP/1.1\r\nHost: 10.0.0.9\r\nOrigin: http://10.0.0.9\r\nContent-Type: application/json; charset=utf-8");
+        assert_eq!(check(&r, "coffee"), Ok(()));
+        assert_eq!(check(&req("GET /api/ws HTTP/1.1\r\nHost: coffee.local\r\nOrigin: http://coffee.local"), "coffee"), Ok(()));
+        // same-origin GETs usually carry no Origin; curl sends neither Origin nor (with -0) Host
+        assert_eq!(check(&req("GET /api/status HTTP/1.1\r\nHost: coffee.local"), "coffee"), Ok(()));
+        assert_eq!(check(&req("GET / HTTP/1.0"), "coffee"), Ok(()));
+        // the CLI's OTA upload: no content type at all, or octet-stream
+        assert_eq!(check(&req("POST /api/ota HTTP/1.1\r\nHost: 10.0.0.9\r\nContent-Length: 9"), "coffee"), Ok(()));
+        assert_eq!(check(&req("POST /api/ota HTTP/1.1\r\nHost: 10.0.0.9\r\nContent-Type: application/octet-stream"), "coffee"), Ok(()));
+    }
+
+    #[test]
+    fn cross_site_requests_are_refused() {
+        // a page elsewhere POSTing a "simple" request (text/plain, no preflight)
+        let r = req("POST /api/command HTTP/1.1\r\nHost: coffee.local\r\nOrigin: https://evil.example\r\nContent-Type: text/plain");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::Origin));
+        // same, with the Origin stripped somehow: the content type still stops it
+        let r = req("POST /api/command HTTP/1.1\r\nHost: coffee.local\r\nContent-Type: text/plain");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::ContentType));
+        let r = req("POST /api/command HTTP/1.1\r\nHost: coffee.local");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::ContentType));
+        let r = req("POST /api/ota HTTP/1.1\r\nHost: coffee.local\r\nContent-Type: multipart/form-data; boundary=x");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::ContentType));
+        // DNS rebinding: the attacker's name now resolves to the device
+        let r = req("GET /api/status HTTP/1.1\r\nHost: rebind.evil.example");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::Host));
+        // a cross-site WebSocket
+        let r = req("GET /api/ws HTTP/1.1\r\nHost: coffee.local\r\nOrigin: http://evil.example");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::Origin));
+        // sandboxed iframes and file:// pages send Origin: null
+        let r = req("POST /api/command HTTP/1.1\r\nHost: coffee.local\r\nOrigin: null\r\nContent-Type: application/json");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::Origin));
+        // same host name, other port: another origin
+        let r = req("POST /api/command HTTP/1.1\r\nHost: coffee.local\r\nOrigin: http://coffee.local:8080\r\nContent-Type: application/json");
+        assert_eq!(check(&r, "coffee"), Err(Refusal::Origin));
+        assert_eq!(Refusal::ContentType.status(), 415);
     }
 
     #[test]

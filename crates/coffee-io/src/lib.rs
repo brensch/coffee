@@ -44,6 +44,14 @@ pub mod input {
 
 /// One sample of the world: the cycle that just ended, reported at the tick that
 /// ends it.
+///
+/// Missed cycles: a control loop that falls behind by whole cycles does not replay them. The next
+/// frame carries the true `cycle` (more than one past the previous frame's) and the true `t_us`;
+/// the previous [`ActuatorFrame`] stayed applied over the gap (the pump stroked once per cycle if
+/// it was on, the heater conducted if it was on, the valve held). The engine accounts the gap as
+/// elapsed time and latched output, counts it in [`EngineStatus::missed_cycles`], and treats a gap
+/// over 0.5 s, or a cycle count that goes backwards, as [`fault::CONTROL_STALL`]. A frame
+/// repeating the previous `cycle` is answered with the previous decision and changes nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SensorFrame {
     /// Tick count since boot (one tick per mains cycle).
@@ -187,10 +195,14 @@ pub mod fault {
     /// The pump is pushing water the engine never asked for: its triac (on the board) has failed
     /// shorted. Software can't stop it; the heater and valve go off and the UI says to unplug.
     pub const PUMP_STUCK_ON: u16 = 1 << 11;
+    /// The control loop fell behind by more than half a second (or its cycle count went
+    /// backwards): the last outputs stayed latched with nothing watching them. Latches; heater,
+    /// pump and valve stay off until cleared.
+    pub const CONTROL_STALL: u16 = 1 << 12;
     /// Every fault that leaves the engine without a trustworthy boiler temperature.
     pub const TEMP_SENSOR: u16 = PROBE_OPEN | PROBE_REVERSED | TC_ADC | COLD_JUNCTION;
 
-    pub const NAMES: [(u16, &str); 12] = [
+    pub const NAMES: [(u16, &str); 13] = [
         (PROBE_OPEN, "probe_open"),
         (PROBE_REVERSED, "probe_reversed"),
         (OVER_TEMP, "over_temp"),
@@ -203,6 +215,7 @@ pub mod fault {
         (TC_ADC, "tc_adc"),
         (COLD_JUNCTION, "cold_junction"),
         (PUMP_STUCK_ON, "pump_stuck_on"),
+        (CONTROL_STALL, "control_stall"),
     ];
 
     pub fn from_name(s: &str) -> Option<u16> {
@@ -251,4 +264,10 @@ pub struct EngineStatus {
     /// Seconds left before the machine drops to standby with nothing happening (v50, always-on
     /// wiring). NaN in standby, and while a shot or flush keeps it busy.
     pub standby_in_s: f32,
+    /// Mains cycles the engine was never ticked for, since boot: the firmware's control loop ran
+    /// late and the next frame's `cycle` skipped ahead (the outputs stayed latched meanwhile).
+    pub missed_cycles: u32,
+    /// Frames that repeated the previous `cycle` (answered with the previous decision) or went
+    /// backwards, since boot.
+    pub frame_anomalies: u32,
 }

@@ -1,0 +1,21 @@
+name "engine loop stalls 300 ms mid-shot: no replay, latched outputs, shot still right"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+at 100ms: power on
+
+# Timing contract: a late control loop does not replay missed cycles. For 300 ms (18 cycles) the
+# engine gets no frames and the last ActuatorFrame stays latched (pump on); its next SensorFrame
+# carries the jumped cycle number and the true t_us.
+when engine.state == ready for 30s as warm: brew on
+when engine.state == brewing as start:
+at start+12s: stall engine 300ms; mark "stall"
+when engine.state == brew_done as done: mark "shot finished"
+at done+3s: brew off
+
+expect at start+13s: engine.missed_cycles >= 18
+# Shot time follows the machine's clock, not the number of frames seen.
+expect at start+20s: engine.shot_time > 19.8 and engine.shot_time < 20.3
+expect always hydraulics.pressure < 10.5
+expect eventually engine.state == brew_done from start by start+50s
+expect at done+5s: cup.mass > 35g and cup.mass < 37.5g
+expect never engine.state == fault

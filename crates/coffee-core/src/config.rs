@@ -49,6 +49,9 @@ pub struct EngineConfig {
     pub weight_lag_s: f32,
     /// Duty used for the hot-water function.
     pub hot_water_pump_duty: f32,
+    /// Hot water stops by itself after this long (s), even with the switch still on: the pump
+    /// never runs unbounded. The water switch must be turned off and on again for more.
+    pub hot_water_max_s: f32,
     /// Boiler body <-> water conductance (W/K) used to predict how much hotter the
     /// body (where the probe is) must run to keep the *water* at setpoint while
     /// cold water flows in. 0 disables the boost. Calibrate with `coffee-emu fit`.
@@ -282,12 +285,36 @@ pub struct SafetyConfig {
     /// above both, so a real boiler always rises faster than the check demands.
     pub heater_check_c_max_j_k: f32,
     pub heater_check_loss_max_w: f32,
+    /// HEATER_INEFFECTIVE, fast: the reading falls faster than this (C/s) for `falling_under_heat_s`
+    /// while the heater runs above 70 % duty into a still boiler (a detached probe).
+    pub falling_under_heat_c_s: f32,
+    pub falling_under_heat_s: f32,
+    /// Steam: the body is never controlled above this, whatever `steam_temp_c` says. The stock
+    /// steam thermostat is a ~145 C disc with a +-5 C tolerance; a part at the low end opens at
+    /// 140 C and only closes again ~15 C lower, so a setpoint at or past it would cycle the
+    /// boiler off and leave the water ~15 C short.
+    pub steam_body_max_c: f32,
+    /// Steam: pressure this far under saturation at the setpoint means the wand is drawing:
+    /// full heat until the body reaches the setpoint.
+    pub steam_boost_sag_bar: f32,
     /// Temperature this far above setpoint, with the heater off and still rising
     /// => TEMP_RUNAWAY (shorted heater triac).
     pub runaway_margin_c: f32,
-    /// Pump at high duty, pressure below `no_water_bar` for this long => NO_WATER.
+    /// NO_WATER (empty tank / lost prime): the pump strokes (stroke-count delivery of at least
+    /// 0.5 ml/s by the pump curve), yet the pressure stays under `no_water_bar` for `no_water_s`
+    /// *and* the strokes should have delivered `no_water_ml` meanwhile. Water through an empty
+    /// basket or the wand makes some back-pressure; the volume allowance covers a slow fill of
+    /// the group headspace and a dry puck, which runs near 0 bar.
     pub no_water_s: f32,
     pub no_water_bar: f32,
+    pub no_water_ml: f32,
+    /// Mid-shot: once a brew or hot-water run has reached `no_water_collapse_from_bar`, the
+    /// threshold above becomes `no_water_collapse_bar`. A tank that runs dry mid-shot leaves the
+    /// boiler's residual (and, hot, saturation) pressure behind, so the pressure collapses to a
+    /// few tenths of a bar rather than to zero; a stroking pump that can't hold 1 bar against a
+    /// puck it was holding 4+ bar against moments before has no water.
+    pub no_water_collapse_from_bar: f32,
+    pub no_water_collapse_bar: f32,
     /// Hard ceiling on a brew, regardless of profile.
     pub max_brew_s: f32,
     /// PUMP_STUCK_ON, with no stroke commanded for over 1 s: the pressure rises at least this
@@ -378,8 +405,15 @@ impl Default for SafetyConfig {
             heater_check_c_max_j_k: 5000.0,
             heater_check_loss_max_w: 200.0,
             runaway_margin_c: 15.0,
+            falling_under_heat_c_s: 0.5,
+            falling_under_heat_s: 3.0,
+            steam_body_max_c: 138.0,
+            steam_boost_sag_bar: 0.4,
             no_water_s: 6.0,
             no_water_bar: 0.15,
+            no_water_ml: 40.0,
+            no_water_collapse_from_bar: 4.0,
+            no_water_collapse_bar: 1.0,
             max_brew_s: 120.0,
             pump_stuck_rise_bar: 2.0,
             pump_stuck_hold_s: 5.0,
@@ -392,7 +426,7 @@ impl Default for EngineConfig {
         Self {
             mains_hz: 60.0,
             brew_temp_c: 93.0,
-            steam_temp_c: 140.0,
+            steam_temp_c: 138.0,
             hot_water_temp_c: 95.0,
             heater_power_w: 1370.0,
             inlet_temp_c: 22.0,
@@ -435,6 +469,7 @@ impl Default for EngineConfig {
             scale: ScaleConfig::default(),
             weight_lag_s: 0.8,
             hot_water_pump_duty: 0.6,
+            hot_water_max_s: 90.0,
             brew_boost_h_w_k: 45.0,
             max_boost_c: 16.0,
             brew_boost_h_flow_gain: 4.0,
@@ -497,9 +532,24 @@ impl EngineConfig {
             (r(s.heater_check_c_max_j_k, 800.0, 10000.0), "safety.heater_check_c_max_j_k out of 800..10000"),
             (r(s.heater_check_loss_max_w, 50.0, 300.0), "safety.heater_check_loss_max_w out of 50..300"),
             (r(s.runaway_margin_c, 1.0, 20.0), "safety.runaway_margin_c out of 1..20"),
+            (r(s.falling_under_heat_c_s, 0.1, 3.0) && r(s.falling_under_heat_s, 1.0, 30.0),
+                "safety.falling_under_heat_* out of 0.1..3 C/s / 1..30 s"),
+            (r(s.steam_body_max_c, 110.0, 140.0) && r(s.steam_boost_sag_bar, 0.1, 2.0),
+                "safety.steam_body_max_c out of 110..140 C or steam_boost_sag_bar out of 0.1..2 bar"),
             (r(s.max_temp_step_c, 0.5, 30.0) && r(s.max_rejected_s, 0.1, 10.0), "safety glitch filter out of range"),
             (r(s.max_brew_s, 5.0, 300.0), "safety.max_brew_s out of 5..300"),
-            (r(s.no_water_s, 1.0, 30.0) && r(s.no_water_bar, 0.0, 2.0), "safety no-water check out of range"),
+            // no_water_bar 0 would switch the check off (a reading never goes under 0)
+            (r(s.no_water_s, 1.0, 30.0) && r(s.no_water_bar, 0.05, 2.0) && r(s.no_water_ml, 5.0, 200.0),
+                "safety no-water check out of range (1..30 s, 0.05..2 bar, 5..200 ml)"),
+            (r(s.no_water_collapse_bar, 0.2, 3.0) && r(s.no_water_collapse_from_bar, 2.0, 11.0)
+                && s.no_water_collapse_from_bar >= s.no_water_collapse_bar + 1.0,
+                "safety.no_water_collapse_* out of range (0.2..3 bar below 2..11 bar, 1 bar apart)"),
+            (r(self.hot_water_max_s, 5.0, 300.0), "hot_water_max_s out of 5..300"),
+            // the idle timeout is clamped where it's used as well; a stored value outside is refused
+            (r(self.power.auto_standby_min, 5.0, 240.0), "power.auto_standby_min out of 5..240"),
+            // the heater-off rise check: under 2 C is probe noise and lag, over 30 C is no check
+            (r(self.power.standby_rise_c, 2.0, 30.0), "power.standby_rise_c out of 2..30"),
+            (r(self.power.momentary_hold_s, 0.3, 10.0), "power.momentary_hold_s out of 0.3..10"),
             (r(n.open_uv, 9_000.0, 50_000.0) && r(n.reversed_uv, -3_000.0, -300.0), "thermocouple fault thresholds out of range"),
             (r(n.stale_s, 0.5, 3.0) && r(n.cj_stale_s, 0.5, 5.0), "thermocouple stale timeouts out of 0.5..3 / 0.5..5 s"),
             (r(n.cj_min_c, -20.0, 10.0) && r(n.cj_max_c, 60.0, 100.0), "thermocouple cold-junction limits out of range"),
@@ -525,9 +575,17 @@ impl EngineConfig {
                 && r(self.group_ready_band_c, 0.0, 20.0), "group model out of range"),
             (r(self.ready_band_c, 0.1, 10.0) && r(self.ready_over_c, 0.1, 10.0) && r(self.ready_hold_s, 0.0, 120.0)
                 && r(self.warmup_boost_until, 0.0, 1.0), "ready band out of range"),
-            (r(self.pump.flow_scale, 0.2, 5.0) && !self.pump.curve.is_empty()
-                && r(self.pump.opv_crack_bar, 5.0, 14.0) && r(self.pump.opv_softness_bar, 0.05, 3.0) && r(self.pump.opv_k_ml_s_per_bar, 0.0, 20.0)
-                && self.pump.curve.iter().all(|(b, f)| r(*b, 0.0, 20.0) && r(*f, 0.0, 2000.0)), "pump curve out of range"),
+            (r(self.pump.flow_scale, 0.2, 5.0)
+                && r(self.pump.opv_crack_bar, 5.0, 14.0) && r(self.pump.opv_softness_bar, 0.05, 3.0) && r(self.pump.opv_k_ml_s_per_bar, 0.0, 20.0),
+                "pump model out of range"),
+            // The curve is interpolated by pressure: unsorted, it reads 0 flow between points and
+            // the pressure loop would then ask for full duty. It must start with real flow at
+            // its lowest pressure, every point finite.
+            ((2..=32).contains(&self.pump.curve.len())
+                && self.pump.curve.iter().all(|(b, f)| r(*b, 0.0, 20.0) && r(*f, 0.0, 2000.0))
+                && self.pump.curve.windows(2).all(|w| w[1].0 > w[0].0)
+                && self.pump.curve[0].1 >= 60.0,
+                "pump curve: 2..32 points, pressures strictly increasing in 0..20 bar, flows 0..2000 cc/min, >= 60 cc/min at the first point"),
             (r(p.range_bar, 5.0, 30.0) && r(p.v_zero_mv, 300.0, 700.0) && r(p.v_full_mv, 4000.0, 5000.0), "pressure_sensor range out of limits"),
             (r(p.divider, 0.5, 0.8) && r(p.span_gain, 0.8, 1.2) && r(p.zero_offset_bar, -1.0, 1.0), "pressure_sensor calibration out of limits"),
             (r(p.fault_low_mv, 50.0, 450.0) && r(p.filter_tau_s, 0.0, 0.5), "pressure_sensor fault/filter out of limits"),
@@ -599,5 +657,68 @@ mod check_tests {
         c.thermocouple.cal_gain = 1.02;
         c.thermocouple.cal_offset_c = -1.5;
         c.check().unwrap();
+    }
+
+    #[test]
+    fn check_rejects_bad_power_and_pump_curve() {
+        let bad: &[(&str, fn(&mut EngineConfig))] = &[
+            ("standby_rise_c 1e30", |c| c.power.standby_rise_c = 1e30),
+            ("standby_rise_c inf", |c| c.power.standby_rise_c = f32::INFINITY),
+            ("standby_rise_c -1", |c| c.power.standby_rise_c = -1.0),
+            ("standby_rise_c NaN", |c| c.power.standby_rise_c = f32::NAN),
+            ("momentary_hold_s -1", |c| c.power.momentary_hold_s = -1.0),
+            ("momentary_hold_s NaN", |c| c.power.momentary_hold_s = f32::NAN),
+            ("auto_standby_min NaN", |c| c.power.auto_standby_min = f32::NAN),
+            ("auto_standby_min 0", |c| c.power.auto_standby_min = 0.0),
+            ("hot_water_max_s inf", |c| c.hot_water_max_s = f32::INFINITY),
+            ("no_water_bar 0", |c| c.safety.no_water_bar = 0.0),
+            ("no_water_ml NaN", |c| c.safety.no_water_ml = f32::NAN),
+            ("pump curve unsorted", |c| c.pump.curve.swap(1, 2)),
+            ("pump curve duplicate pressure", |c| c.pump.curve[1].0 = 0.0),
+            ("pump curve one point", |c| c.pump.curve.truncate(1)),
+            ("pump curve NaN flow", |c| c.pump.curve[3].1 = f32::NAN),
+            ("pump curve no flow at 0 bar", |c| c.pump.curve[0].1 = 0.0),
+        ];
+        for (why, f) in bad {
+            let mut c = EngineConfig::default();
+            f(&mut c);
+            assert!(c.check().is_err(), "accepted: {why}");
+        }
+    }
+
+    #[test]
+    fn every_float_field_rejects_nan() {
+        // Walk the config as JSON: set each number in turn to a value no field accepts
+        // (JSON has no NaN; 1e30 plays non-finite) and the check must refuse every one.
+        let base = serde_json::to_value(EngineConfig::default()).unwrap();
+        let mut paths = alloc::vec::Vec::new();
+        fn walk(v: &serde_json::Value, path: alloc::string::String, out: &mut alloc::vec::Vec<alloc::string::String>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, x) in m {
+                        walk(x, alloc::format!("{path}/{k}"), out);
+                    }
+                }
+                serde_json::Value::Array(a) => {
+                    for (i, x) in a.iter().enumerate() {
+                        walk(x, alloc::format!("{path}/{i}"), out);
+                    }
+                }
+                serde_json::Value::Number(_) => out.push(path),
+                _ => {}
+            }
+        }
+        walk(&base, alloc::string::String::new(), &mut paths);
+        // integers and fields where any finite value is harmless (raw scale zero counts; i_zone
+        // and i_max are integration gates already bounded by out_max)
+        let exempt = ["/scale/zero/0", "/scale/zero/1", "/temp_pid/i_zone", "/pressure_pid/i_zone"];
+        for path in paths.iter().filter(|p| !exempt.contains(&p.as_str())) {
+            for bad in [1e30f64, -1e30] {
+                let mut v = base.clone();
+                *v.pointer_mut(path).unwrap() = serde_json::json!(bad);
+                let c: EngineConfig = serde_json::from_value(v).unwrap();
+                assert!(c.check().is_err(), "{path} = {bad} accepted");
+            }
+        }
     }
 }

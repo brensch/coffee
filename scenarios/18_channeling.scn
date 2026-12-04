@@ -1,6 +1,8 @@
 name "puck channels mid-shot: flow limit catches it"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 16min
+# noise-sensitive: run several seeds
+sweep seed 1, 2, 3
 # v50: the controller is always on and boots into standby; the user turns the machine on.
 at 100ms: power on
 
@@ -9,7 +11,11 @@ at warm+20s: set puck.channel = 0.25
 when engine.state == brew_done as done:
 at done+2s: brew off
 
-# Classic profile caps extraction flow at 4 ml/s: pressure must yield, not flow.
-expect always engine.flow < 4.6 from warm+21.5s until done
-expect always engine.pressure < 7 from warm+23s until done
+# Classic profile caps extraction flow at 4 ml/s: pressure must yield, not flow. These are the
+# real flow out of the basket. The resistance drops 4x in one step; whatever the pump does, the
+# water stored in the compliance at 8.6 bar (~5 ml) can only leave through the puck, so the first
+# ~3 s overshoot is physics, bounded here; after that the limit must hold.
+expect always puck.flow < 8 from warm+20s until done
+expect always puck.flow < 4.6 from warm+23s until done
+expect always hydraulics.pressure < 7 from warm+23s until done
 expect eventually engine.state == brew_done from warm by warm+40s

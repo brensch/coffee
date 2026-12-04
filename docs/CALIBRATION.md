@@ -78,14 +78,14 @@ The transducer reads `bar = span_gain × (nominal − zero_offset_bar)`.
 
 | # | Test | Duration | Fits | Also check |
 |---|---|---|---|---|
-| 1 | **Cold heat-up, idle.** Machine cold since the night before, portafilter locked in. | 30 min | `thermal.boiler_mass_kg, loss_boiler_w_k, h_boiler_water_w_k, portafilter_*`, `thermocouple.tau_s`, `thermocouple.offset_c` | Power meter: average watts at idle (should match `loss_*` × ΔT). |
+| 1 | **Cold heat-up, idle.** (Public reference: the E24 brass boiler weighs 1349.8 g and holds 3.68 oz = 109 ml, Whole Latte Love's E24 review; the model ships 1.3 kg / 136 ml until fitted.) Machine cold since the night before, portafilter locked in. | 30 min | `thermal.boiler_mass_kg, loss_boiler_w_k, h_boiler_water_w_k, portafilter_*`, `thermocouple.tau_s`, `thermocouple.offset_c` | Power meter: average watts at idle (should match `loss_*` × ΔT). |
 | 2 | **Idle pressure.** Same log: watch pressure while heating and afterwards. | (in 1) | `hydraulics.seep_ml_s_per_bar`, `compliance_ml_per_bar` | Does it climb to 2–4 bar and bleed off? |
 | 3 | **Free flow.** No portafilter, pump at 100% into a jug for 10 s. Weigh it. | 10 s ×3 | `pump.wear` (curve scale at ~0 bar) | Expect roughly 10 ml/s (the Ulka's free-flow rate; fit it from your own jug). |
 | 4 | **Blind basket.** Pump 100% for 15 s. | 15 s | `hydraulics.opv_crack_bar, opv_k_ml_s_per_bar, compliance_ml_per_bar` | Steady pressure = the OPV setting. |
 | 5 | **Flush temperature.** No portafilter. Flush 100 ml while the probe thermometer sits in the stream. | ×3 | `thermal.h_boiler_water_w_k`, mixing | Brew-water temperature vs `brew.water_temp`. |
 | 6 | **Shots with the scale**, normal dose, 2–3 grind settings. | 5–10 shots | `puck.r_per_g, compression_per_bar, erosion_per_ml`, `cup.drip_tau_s` | Thermometer in the first drips of one shot. |
 | 7 | **Scale latency.** Drop a 20 g weight on the scale while logging. | 1 min | `scale.latency_s` | The firmware sees the step; compare timestamps. |
-| 8 | **Steam.** Steam mode, open the wand for 30 s. | 3 min | `hydraulics.wand_vapor_g_s_per_bar` | Weigh the tank before and after. |
+| 8 | **Steam.** Steam mode, open the wand for 30 s (no refill), then flush through the group with the portafilter out until water runs. | 3 min | `hydraulics.wand_steam_g_s_per_bar_abs`, `wand_pickup_ml`; `heater.cutoff_open_c` / `cutoff_tolerance_c` (log when the heater stops drawing current at full duty: that is your steam thermostat) | Weigh the tank before and after (steam out = tank loss - tray). Note how long the wand spits water before dry steam. |
 | 9 | **Portafilter warm-up.** From cold, probe thermometer touching the inside of the (empty, locked-in) basket; note its reading every minute for 20 min. | 20 min | `thermal.h_boiler_portafilter_w_k`, `loss_portafilter_w_k`; engine `group_tau_s`, `group_ready_band_c` | This sets when "Ready" is honest. The engine's group estimate should track your readings. |
 
 Fit in this order: 1–2 (thermal), then 3–4 (hydraulics), then 5 (heat transfer),

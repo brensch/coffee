@@ -1,0 +1,15 @@
+name "tank runs dry mid-shot: no-water fault and the pump stops"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+at 100ms: power on
+
+when engine.state == ready for 30s as warm: brew on
+when engine.state == brewing as start:
+at start+10s: set reservoir.ml = 0; mark "tank empty"
+at start+60s: brew off
+
+# Mid-shot dry-run detection (the collapse rule, SafetyConfig::no_water_collapse_*): the boiler's
+# residual pressure bleeds below 1 bar through the puck in ~5 s, then 6 s (no_water_s) confirms.
+expect eventually engine.faults has no_water from start+10s by start+23s
+expect always pump.on == 0 from start+24s
+expect never fuse.blown == 1

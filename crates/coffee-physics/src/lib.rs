@@ -15,6 +15,7 @@ pub use machine::{Actuators, Machine, Value};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::water;
 
     fn run(m: &mut Machine, secs: f64, act: Actuators) {
         let n = (secs / m.period_s()).round() as usize;
@@ -46,8 +47,8 @@ mod tests {
             (40.0..240.0).contains(&t93),
             "body reached 93 C after {t93}s"
         );
-        // Full power forever must eventually trip the safety thermostat.
-        assert!(m.thermostat_open || m.t_body > 150.0);
+        // Full power forever must eventually trip the steam thermostat (145 C).
+        assert!(m.thermostat_open || m.t_body > 130.0);
     }
 
     #[test]
@@ -268,5 +269,149 @@ mod tests {
             (pumped - expect).abs() / expect < 0.05,
             "pumped {pumped} vs {expect}"
         );
+    }
+
+    const HEAT: Actuators = Actuators {
+        heater: true,
+        pump: false,
+        valve: false,
+    };
+
+    /// Water is neither made nor lost: a steaming session from a liquid-full boiler, then
+    /// a flush with the portafilter off (the case that used to create ~360 ml from nothing).
+    #[test]
+    fn steaming_and_flush_conserve_water() {
+        let mut m = warm(138.0);
+        m.portafilter_attached = false;
+        let w0 = m.water_inventory_ml();
+        let r0 = m.reservoir_ml;
+        m.wand_open = true;
+        run(&mut m, 30.0, HEAT);
+        let steamed = m.steam_out_g;
+        assert!(steamed > 5.0, "only {steamed} g of steam in 30 s");
+        assert!(m.water_ml < m.cfg.thermal.boiler_capacity_ml - 5.0, "no headspace formed");
+        let w1 = m.water_inventory_ml();
+        assert!((w1 - w0).abs() < 0.2, "steaming: {w0:.2} -> {w1:.2} ml");
+        m.wand_open = false;
+        run(&mut m, 30.0, BREW);
+        run(&mut m, 30.0, Actuators::default());
+        let w2 = m.water_inventory_ml();
+        assert!((w2 - w0).abs() < 0.3, "flush: {w0:.2} -> {w2:.2} ml");
+        // The pump refilled the boiler, and the tray holds about what the tank lost.
+        assert!(m.water_ml > m.cfg.thermal.boiler_capacity_ml - 0.5, "not refilled: {}", m.water_ml);
+        let lost = r0 - m.reservoir_ml;
+        assert!(
+            (m.tray_ml + m.steam_out_g + m.flash_out_g - lost).abs() < 3.0 + m.expansion_ml.abs(),
+            "tray {:.1} + vapour {:.1} vs tank {lost:.1}",
+            m.tray_ml,
+            m.steam_out_g + m.flash_out_g
+        );
+    }
+
+    /// Steam carries its latent heat: with no heater and no losses, the sensible heat the
+    /// boiler gives up equals the latent plus sensible heat that left as vapour.
+    #[test]
+    fn steam_energy_balance() {
+        let mut cfg = ModelConfig::default();
+        cfg.sim.initial_temp_c = 140.0;
+        cfg.thermal.loss_boiler_w_k = 0.0;
+        let mut m = Machine::new(cfg, 3);
+        m.portafilter_attached = false;
+        m.water_ml = 120.0;
+        m.p = water::p_sat_gauge(140.0);
+        m.wand_open = true;
+        let th = m.cfg.thermal.clone();
+        let c_b = th.boiler_mass_kg * th.boiler_cp;
+        let e = |m: &Machine| c_b * m.t_body + m.water_ml * water::CP * m.t_water;
+        let (e0, tw0) = (e(&m), m.t_water);
+        run(&mut m, 20.0, Actuators::default());
+        let lost = e0 - e(&m);
+        let t_avg = 0.5 * (tw0 + m.t_water);
+        let out = m.latent_j + m.steam_out_g * water::CP * t_avg;
+        assert!(m.t_water < tw0 - 3.0, "steaming without heat must cool the water");
+        assert!(
+            (lost - out).abs() / out < 0.03,
+            "boiler lost {lost:.0} J, vapour carried {out:.0} J"
+        );
+    }
+
+    /// The open wand at a typical steam pressure (~2.6 bar, 140 C) is a ~1 kW load: Napier's
+    /// choked-flow rule (m = C A p_abs) with a ~1.2 mm tip and Cd ~0.7 gives ~0.5 g/s, and
+    /// 0.5 g/s x 2.2 kJ/g = 1.1 kW, the same order as the 1.37 kW element (single-boiler
+    /// machines steam at roughly their element's power and sag).
+    #[test]
+    fn steam_load_is_kilowatt_class() {
+        let m = warm(140.0);
+        let p = water::p_sat_gauge(140.0);
+        let g_s = m.steam_orifice_g_s(p);
+        let kw = g_s * water::H_FG / 1000.0;
+        assert!((0.7..1.6).contains(&kw), "{g_s:.3} g/s = {kw:.2} kW at {p:.2} bar");
+        assert_eq!(m.steam_orifice_g_s(0.0), 0.0);
+        // And dynamically: the first seconds of steaming from a 140 C boiler with headspace.
+        let mut m = warm(140.0);
+        m.water_ml = 120.0;
+        m.wand_open = true;
+        run(&mut m, 2.0, Actuators::default());
+        assert!((0.3..0.8).contains(&m.steam_g_s), "steam {} g/s", m.steam_g_s);
+    }
+
+    /// Liquid-full and two-phase meet at p_sat: crossing the boundary back and forth (slow
+    /// heating against seepage, then cooling) must not make the pressure jump or chatter.
+    #[test]
+    fn full_and_headspace_boundary_is_smooth() {
+        let mut m = warm(125.0);
+        m.p = water::p_sat_gauge(125.0);
+        let mut last = m.p;
+        let mut max_step: f64 = 0.0;
+        let mut crossings = 0;
+        let mut was_full = true;
+        let cap = m.cfg.thermal.boiler_capacity_ml;
+        for k in 0..(240.0 / m.period_s()) as usize {
+            // ~25% duty, heating then cooling.
+            let heater = k < 6000 && k % 4 == 0;
+            m.step_cycle(Actuators { heater, ..Default::default() });
+            let full = m.water_ml >= cap - 1e-9;
+            if full != was_full {
+                crossings += 1;
+                was_full = full;
+            }
+            max_step = max_step.max((m.p - last).abs());
+            last = m.p;
+        }
+        assert!(max_step < 0.02, "pressure jumped {max_step:.4} bar in one cycle");
+        assert!(crossings >= 1, "never crossed the boundary");
+        assert!(crossings <= 6, "chattered across the boundary {crossings} times");
+    }
+
+    /// A headspace that cools below 100 C pulls water back in from the tank (no vacuum
+    /// survives, no water appears from nowhere).
+    #[test]
+    fn cooled_headspace_refills_from_the_tank() {
+        let mut m = warm(105.0);
+        m.water_ml = 120.0;
+        let w0 = m.water_inventory_ml();
+        run(&mut m, 1800.0, Actuators::default());
+        assert!(m.t_water < 100.0);
+        assert!(m.water_ml > m.cfg.thermal.boiler_capacity_ml - 0.01, "{}", m.water_ml);
+        let w1 = m.water_inventory_ml();
+        assert!((w1 - w0).abs() < 0.2, "{w0} -> {w1}");
+    }
+
+    /// The thermostat's tolerance moves both its points.
+    #[test]
+    fn thermostat_tolerance_shifts_the_cutout() {
+        for tol in [-5.0, 0.0, 5.0] {
+            let mut m = warm(22.0);
+            m.cfg.heater.cutoff_tolerance_c = tol;
+            let mut opened_at = None;
+            for _ in 0..(900.0 / m.period_s()) as usize {
+                m.step_cycle(HEAT);
+                if m.thermostat_open && opened_at.is_none() {
+                    opened_at = Some(m.t_body);
+                }
+            }
+            let at = opened_at.expect("never opened");
+            assert!((at - (145.0 + tol)).abs() < 0.5, "tol {tol}: opened at {at}");
+        }
     }
 }

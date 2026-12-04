@@ -21,6 +21,8 @@ use coffee_api::{Shot, ShotMeta, ShotSample};
 
 const MAGIC: &[u8; 4] = b"CSH1";
 const NONE: i32 = i32::MIN;
+/// Most samples a stored shot may have (10 Hz: over 30 minutes).
+pub const MAX_SAMPLES: usize = 20_000;
 
 fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
@@ -132,6 +134,11 @@ pub fn decode(d: &[u8]) -> Option<Shot> {
     let pl = c.u32()? as usize;
     let phases: Vec<String> = serde_json::from_slice(c.take(pl)?).ok()?;
     let n = c.u32()? as usize;
+    // `n` comes from storage: every sample takes at least one byte in each of the 8 columns,
+    // so a count the remaining bytes can't hold is corrupt (and must not size an allocation).
+    if n > MAX_SAMPLES || n > (d.len() - c.pos) / 8 {
+        return None;
+    }
     let t = c.col(n)?;
     let p = c.col(n)?;
     let tp = c.col(n)?;
@@ -207,6 +214,15 @@ mod tests {
             assert_eq!(a.target_pressure.is_some(), b.target_pressure.is_some());
             assert_eq!(a.phase, b.phase);
         }
+        // a corrupt sample count is rejected before anything is allocated for it
+        let mut bad = b.clone();
+        let n_at = 4 + 4 + u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let n_at = n_at + 4 + u32::from_le_bytes(b[n_at..n_at + 4].try_into().unwrap()) as usize;
+        assert_eq!(u32::from_le_bytes(b[n_at..n_at + 4].try_into().unwrap()), 300);
+        bad[n_at..n_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode(&bad).is_none());
+        bad[n_at..n_at + 4].copy_from_slice(&(b.len() as u32).to_le_bytes());
+        assert!(decode(&bad).is_none());
         let json = serde_json::to_vec(&shot).unwrap();
         assert!(
             b.len() * 8 < json.len(),

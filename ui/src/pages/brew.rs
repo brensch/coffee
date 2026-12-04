@@ -522,6 +522,8 @@ fn fault_advice(f: &str) -> Option<&'static str> {
         "temp_runaway" => "The boiler is heating by itself (heater switch failed). Unplug the machine now.",
         "probe_reversed" => "The thermocouple's two wires are swapped in its plug. Unplug the machine and swap them.",
         "probe_open" => "The thermocouple is disconnected or broken: check its plug.",
+        "control_stall" => "The controller stalled for over half a second, so everything was switched off. Clear the fault when ready; if it keeps happening, the board needs service.",
+        "heater_ineffective" => "The heater runs but the reading doesn't follow: the temperature probe may have come loose from the boiler. Turn the machine off, check the probe, clear the fault, then turn it on.",
         "tc_adc" | "cold_junction" => "The board's temperature sensing isn't answering: unplug and replug the machine; if it persists, the board needs service.",
         _ => return None,
     })

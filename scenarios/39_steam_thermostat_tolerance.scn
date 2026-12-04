@@ -1,0 +1,18 @@
+name "steam setpoint against the stock steam thermostat's tolerance (140-150 C)"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+# KSD-type discs are +-5 C: a 140 C part opens at the steam setpoint itself.
+sweep model heater.cutoff_tolerance_c = -5, -2.5, 0, 2.5, 5
+at 100ms: power on
+
+when engine.state == ready for 20s as warm: steam on
+at warm+8min: steam off
+
+# The thermostat cutting the heater near the setpoint must not read as a heater or probe fault.
+expect never engine.faults != 0
+expect eventually hydraulics.pressure > 2.0 from warm by warm+4min
+expect always boiler.temp < 152 from warm
+expect never fuse.blown == 1
+# Steam must actually be there: with a part at the low end (140 C) the thermostat cycles under the
+# 140 C setpoint and the water sags to ~126 C (1.4 bar). Finding: the setpoint needs margin.
+expect always boiler.water_temp > 135 from warm+3min until warm+8min

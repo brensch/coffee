@@ -11,12 +11,17 @@
 //!   client after the reply arrives.
 //! - **Replies** carry the request's sequence number, so a reply that arrives after
 //!   its client gave up is recognised as stale and dropped by the client's next call.
+//! - **Abandoned requests** (the client timed out, or its future was dropped) are not run
+//!   at all: each client publishes the sequence number it is still waiting for, and
+//!   `serve` drops queued requests nobody waits for any more. A command whose caller
+//!   already got a 504 never takes effect later.
 //! - **Snapshots** ([`Latest`]) carry state the other way (telemetry): the control
 //!   loop replaces the value, readers clone it. The critical section is held only to
 //!   swap or clone, never across an await.
 
 use core::cell::RefCell;
 use core::future::Future;
+use core::sync::atomic::{AtomicU32, Ordering};
 use critical_section::Mutex;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -42,6 +47,8 @@ pub enum LinkError {
 pub struct Link<Q, R, const DEPTH: usize, const CLIENTS: usize> {
     requests: Channel<CriticalSectionRawMutex, Request<Q>, DEPTH>,
     replies: [Signal<CriticalSectionRawMutex, (u32, R)>; CLIENTS],
+    /// Per client: the sequence number it is waiting for (0: none).
+    waiting: [AtomicU32; CLIENTS],
 }
 
 impl<Q, R, const DEPTH: usize, const CLIENTS: usize> Default for Link<Q, R, DEPTH, CLIENTS> {
@@ -55,6 +62,7 @@ impl<Q, R, const DEPTH: usize, const CLIENTS: usize> Link<Q, R, DEPTH, CLIENTS> 
         Self {
             requests: Channel::new(),
             replies: [const { Signal::new() }; CLIENTS],
+            waiting: [const { AtomicU32::new(0) }; CLIENTS],
         }
     }
 
@@ -65,11 +73,15 @@ impl<Q, R, const DEPTH: usize, const CLIENTS: usize> Link<Q, R, DEPTH, CLIENTS> 
     }
 
     /// Control-loop side: handle queued requests while `n < max` and `within_budget()`.
+    /// Requests whose client stopped waiting are dropped unhandled (and don't count).
     /// Never waits. Returns how many were handled.
     pub fn serve(&self, max: usize, mut within_budget: impl FnMut() -> bool, mut handle: impl FnMut(Q) -> R) -> usize {
         let mut n = 0;
         while n < max && within_budget() {
             let Ok(req) = self.requests.try_receive() else { break };
+            if self.waiting[req.client].load(Ordering::Acquire) != req.seq {
+                continue; // abandoned: its caller already gave up
+            }
             let r = handle(req.body);
             self.replies[req.client].signal((req.seq, r));
             n += 1;
@@ -93,9 +105,20 @@ pub struct Client<'a, Q, R, const DEPTH: usize, const CLIENTS: usize> {
 impl<Q, R, const DEPTH: usize, const CLIENTS: usize> Client<'_, Q, R, DEPTH, CLIENTS> {
     /// Queue `body` and wait for its reply, or for `timeout` to finish.
     pub async fn call(&mut self, body: Q, timeout: impl Future<Output = ()>) -> Result<R, LinkError> {
-        self.seq = self.seq.wrapping_add(1);
+        self.seq = self.seq.wrapping_add(1).max(1); // 0 means "not waiting"
         let slot = &self.link.replies[self.id];
         slot.reset(); // drop any stale reply from an earlier, timed-out call
+        let waiting = &self.link.waiting[self.id];
+        waiting.store(self.seq, Ordering::Release);
+        // However this call ends (reply, timeout, or the future dropped), stop waiting, so
+        // the control loop skips the request if it's still queued.
+        struct Done<'a>(&'a AtomicU32);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::Release);
+            }
+        }
+        let _done = Done(waiting);
         self.link
             .requests
             .try_send(Request { client: self.id, seq: self.seq, body })
@@ -183,35 +206,57 @@ mod tests {
 
     #[test]
     fn serve_respects_max_and_budget() {
+        let link: Link<u32, u32, 4, 4> = Link::new();
+        let mut cs: alloc::vec::Vec<_> = (0..4).map(|i| link.client(i)).collect();
+        let [a, b, c, d] = &mut cs[..] else { unreachable!() };
+        let calls = embassy_futures::join::join4(a.call(0, polls(50)), b.call(1, polls(50)), c.call(2, polls(50)), d.call(3, polls(50)));
+        let (r, _) = block_on(join(calls, async {
+            yield_now().await; // let all four queue
+            assert_eq!(link.serve(2, || true, |q| q), 2);
+            assert_eq!(link.queued(), 2);
+            // Budget already spent: nothing handled, nothing lost.
+            assert_eq!(link.serve(10, || false, |q| q), 0);
+            assert_eq!(link.queued(), 2);
+            // Budget runs out after one request.
+            let left = Cell::new(1u32);
+            let n = link.serve(10, || {
+                let ok = left.get() > 0;
+                left.set(left.get().saturating_sub(1));
+                ok
+            }, |q| q);
+            assert_eq!(n, 1);
+            assert_eq!(link.queued(), 1);
+            assert_eq!(link.serve(10, || true, |q| q), 1);
+        }));
+        assert_eq!(r, (Ok(0), Ok(1), Ok(2), Ok(3)));
+    }
+
+    #[test]
+    fn abandoned_requests_are_never_run() {
         let link = L::new();
         let mut c = link.client(0);
-        for i in 0..4 {
-            let _ = block_on(c.call(i, async {}));
-        }
-        assert_eq!(link.serve(2, || true, |q| q), 2);
-        assert_eq!(link.queued(), 2);
-        // Budget already spent: nothing handled, nothing lost.
-        assert_eq!(link.serve(10, || false, |q| q), 0);
-        assert_eq!(link.queued(), 2);
-        // Budget runs out after one request.
-        let left = Cell::new(1u32);
-        let n = link.serve(10, || {
-            let ok = left.get() > 0;
-            left.set(left.get().saturating_sub(1));
-            ok
-        }, |q| q);
-        assert_eq!(n, 1);
+        // The call times out before the control loop gets to it: the request is dropped
+        // unhandled (a command whose caller saw a 504 must not take effect later).
+        assert_eq!(block_on(c.call(1, async {})), Err(LinkError::Timeout));
         assert_eq!(link.queued(), 1);
+        let ran = Cell::new(false);
+        assert_eq!(link.serve(4, || true, |q| { ran.set(true); q }), 0);
+        assert!(!ran.get());
+        assert_eq!(link.queued(), 0);
+        // A dropped call future counts as given up too.
+        let _ = block_on(select(c.call(2, polls(10)), async {})); // queued, then dropped
+        assert_eq!(link.queued(), 1);
+        assert_eq!(link.serve(4, || true, |q| q), 0);
+        assert_eq!(link.queued(), 0);
     }
 
     #[test]
     fn late_reply_is_not_taken_for_the_next_one() {
         let link = L::new();
         let mut c = link.client(0);
-        // First call times out before the control loop gets to it.
         assert_eq!(block_on(c.call(1, async {})), Err(LinkError::Timeout));
-        // The loop now serves it (reply for seq 1 lands in the slot).
-        assert_eq!(link.serve(4, || true, |q| q * 100), 1);
+        // A reply for seq 1 lands anyway (served just as the caller gave up).
+        link.replies[0].signal((1, 100));
         // The next call must get its own reply (seq 2), not the stale 100.
         let (r, _) = block_on(join(c.call(2, polls(10)), async {
             yield_now().await;

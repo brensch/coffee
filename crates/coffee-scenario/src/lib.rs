@@ -21,7 +21,10 @@
 //! expect never engine.state == fault until warm+19s
 //! ```
 //!
-//! * Times: `250ms`, `12s`, `5min`, `label`, `label+3s`, `label-1s`.
+//! * Times: `250ms`, `12s`, `5min`, `label`, `label+3s`, `label-1s`. Expectations are checked
+//!   against recorded samples, so `at done-1s` / `until done-1s` mean exactly that (look-back up
+//!   to 120 s). A window that never opens, and any comparison with an undefined (NaN) signal,
+//!   fails.
 //! * Labels are set when a `when ... as label:` rule fires. `when cond [for dur]
 //!   [from time] [as label]:` only arms after `from` (e.g. the second shot).
 //! * Actions: `brew|steam|water on|off`, `wand open|close`, `fresh puck`,
@@ -39,4 +42,4 @@ pub mod run;
 
 pub use ast::{Scenario, Value};
 pub use parse::parse;
-pub use run::{Outcome, Report, Runner, World, eval, fault_names};
+pub use run::{Eval, MAX_LOOKBACK_S, Outcome, Report, Runner, World, eval, eval_full, fault_names};

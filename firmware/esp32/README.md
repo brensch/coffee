@@ -73,9 +73,28 @@ on and then the brew rocker is turned on, both held for 3 s**, with the pump and
 (`coffee_board::OtaGate`). In steam mode the engine ignores the brew rocker, so normal use never
 arms it, and nothing runs while it's armed; the other order (brew first) starts a shot, which keeps
 it disarmed. Nobody on the network can flip a rocker, so a LAN client can't replace the firmware.
-Set the rockers, then run `coffee ota`; afterwards turn both off. (Before v35 the gate was "power
-rocker off + steam on". The power rocker now switches the machine's mains, this board included, so
-with it off the board is simply unpowered.)
+Set the rockers, then run `coffee ota`, and **leave both on until it finishes**; afterwards turn
+both off. The gate and the machine's activity are checked again before every 4 KB sector: letting
+go of a rocker, or the pump or valve coming on, aborts the upload, wipes the partial image's first
+sector, and leaves the running image active. (Before v35 the gate was "power rocker off + steam
+on". The power rocker now switches the machine's mains, this board included, so with it off the
+board is simply unpowered.)
+
+The upload is checked as it streams in (`coffee_board::ota::ImageCheck`): ESP image magic, segment
+table (count, 4-byte lengths, fits the slot), chip id (ESP32-C6, `0x000D`), the app descriptor at the
+start of the first segment, its project name (`coffee-firmware`; a `--features bridge` build is
+`coffee-firmware-bridge` and is refused), and the image checksum; bytes past `Content-Length` are
+never written. The new slot is activated only after all of that passes.
+
+**Rollback.** A new image is marked valid only once it has proven itself: 600 control ticks (10 s)
+and Wi-Fi connected (or 2 min without it, or no credentials stored); `store::validator` reports
+`{"event":"boot_valid",...}` on USB. This only matters with a bootloader built with
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`: then an image that crashes or resets before that point is
+marked aborted and the previous one boots again. The ESP-IDF bootloader that `espflash` installs is
+built without rollback (to be confirmed on hardware for the espflash version in use): it boots the
+newest activated slot whatever its state. A corrupt image still falls back (the bootloader verifies
+checksum and hash before booting), but a valid image that crashes stays until it is reflashed over
+USB.
 
 Wi-Fi credentials, config, profiles and shots live in the `storage` partition. A USB flash or an
 OTA update rewrites only the app, so they survive. Only `espflash erase-flash` wipes them.
@@ -89,7 +108,7 @@ Frames with an `"ok"` key are replies; frames with an `"event"` key are events.
 
 | Line | Reply |
 |---|---|
-| `status` | `{"ok":true,"version":…,"uptime_s":…,"heap_free":…,"storage_pending":…,"wifi":{…},"state":…,"temp_c":…,"pressure_bar":…,"faults":[…]}` |
+| `status` | `{"ok":true,"version":…,"uptime_s":…,"heap_free":…,"storage_pending":…,"wifi":{…},"state":…,"temp_c":…,"pressure_bar":…,"faults":[…],"api_queue":…,"control":{"ticks":…,"overruns":…,"skipped_cycles":…,"max_late_us":…,"last_overrun_late_us":…}}` |
 | `wifi set "<ssid>" "<password>"` | `{"ok":true,"ssid":…}`, then poll `status` until `wifi.ip` appears |
 | `wifi clear` | `{"ok":true}` |
 | `config get` / `config set <json>` | `{"ok":true,"config":{…}}` / `{"ok":true}` |
@@ -106,13 +125,35 @@ once if it gets no answer within half its timeout.
 |---|---|
 | `GET /` and any non-API path | the web UI (gzip, embedded at build time from `ui/dist`; run `trunk build --release` in `ui/` before building the firmware) |
 | `GET /api/ws` | WebSocket: current telemetry, then every node event as JSON, the same as the PC engine |
-| `GET /api/device` | firmware status (as the console's `status`) |
-| `POST /api/ota` | body = app image from `espflash save-image --chip esp32c6`; refused (409) during a shot, (403) unless the OTA gate is armed (above) |
-| other `/api/*` | `Node::handle_http`, the same API as the PC engine |
+| `GET /api/device` | firmware status (as the console's `status`), including control-loop overruns (`control`) |
+| `POST /api/ota` | body = app image from `espflash save-image --chip esp32c6`; refused (409) while the pump/valve/a shot is active, (403) unless the OTA gate is armed (above), (400) if the image check fails |
+| `GET /api/telemetry/history` | streamed from a copy of the history rows (one request at a time) |
+| other `/api/*` | `Node::prepare_http`, the same API as the PC engine; bodies up to 12 KB |
+
+## Security: the API is open to the LAN
+
+There is **no authentication**: anyone who can reach the board on the network can read its state,
+change the config and profiles, and start a shot or a flush (but not install firmware: OTA needs the
+rockers, above). Keep it on a trusted network. What the firmware does guard against is *other web
+pages* using it through the browser of someone on the LAN (`coffee_board::http::check`, every request):
+
+- **No CORS headers**, so another site's scripts can't read any response.
+- **Host check (DNS rebinding).** `Host` must be an IP address, `coffee`, or `coffee` under a
+  LAN-only suffix (`.local`, `.lan`, `.home`, `.home.arpa`, `.localdomain`, `.internal`), or
+  absent. Reaching the board under any other DNS name gets 403.
+- **Origin check (CSRF).** If `Origin` is present it must be the same host (and port) as `Host`;
+  this covers the WebSocket upgrade too. `Origin: null` is refused.
+- **JSON only.** POST/PUT/PATCH/DELETE need `Content-Type: application/json` (415 otherwise), which no
+  HTML form and no preflight-free `fetch` can send. `/api/ota` takes no content type or
+  `application/octet-stream` (the CLI sends none).
+
+Resource limits: bodies are sized from `Content-Length` (12 KB each, 24 KB across all workers, else
+413/503); the request head must arrive within 3 s; at most 2 WebSockets at once (each holds one of
+the 4 workers); at most 32 saved profiles / 64 KB (409 when full, 413 for one over 8 KB).
 
 ## How the network reaches the controller
 
-The control task owns the node and never waits on the network. `/api/*` requests and the console's `config` commands are queued, and the control task handles up to 2 per mains cycle, after the outputs, within a 1 ms budget. A full queue answers **503** at once; no answer within 1.5 s gives **504**. Both are safe to retry. `status` and `/api/device` read a telemetry snapshot and never queue. Details: `docs/ARCHITECTURE.md` ("Firmware ownership").
+The control task owns the node and never waits on the network. `/api/*` requests and the console's `config` commands are queued, and the control task handles up to 2 per mains cycle, after the outputs, within a 1 ms budget. A full queue answers **503** at once; no answer within 1.5 s gives **504**; a request that timed out is dropped from the queue, never run later. Both are safe to retry. The control task never reads flash: an old shot is read by the HTTP worker and handed back with the request. `status` and `/api/device` read a telemetry snapshot and never queue. Details: `docs/ARCHITECTURE.md` ("Firmware ownership").
 
 ## Build directly
 

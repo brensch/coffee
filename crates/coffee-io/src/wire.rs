@@ -8,6 +8,8 @@
 use crate::{ActuatorFrame, EngineState, EngineStatus, SensorFrame};
 
 pub const PROTOCOL_VERSION: u16 = 5;   // v3: thermocouple + cold junction replace the NTC; v4: pressure ripple; v5: power input, standby countdown
+// (v5 Actuators grew two trailing u32s, missed cycles and frame anomalies: an additive change. The
+// decoder accepts the frame with or without them, so the version stays 5.)
 pub const MAX_FRAME: usize = 3 + 96;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -152,6 +154,8 @@ pub fn encode(msg: &Message, out: &mut [u8]) -> usize {
             ] {
                 w.f32(v);
             }
+            w.u32(s.missed_cycles);
+            w.u32(s.frame_anomalies);
             K_ACTUATORS
         }
         Message::Bye => K_BYE,
@@ -205,6 +209,8 @@ pub fn decode(buf: &[u8]) -> Result<(Message, usize), WireError> {
             for v in f.iter_mut() {
                 *v = r.f32()?;
             }
+            // trailing counters (added within v5): absent from older engines' frames
+            let (missed_cycles, frame_anomalies) = if r.pos < len { (r.u32()?, r.u32()?) } else { (0, 0) };
             Message::Actuators(ActuatorFrame {
                 cycle,
                 heater: flags & 1 != 0,
@@ -230,6 +236,8 @@ pub fn decode(buf: &[u8]) -> Result<(Message, usize), WireError> {
                     water_c: f[12],
                     group_c: f[13],
                     standby_in_s: f[14],
+                    missed_cycles,
+                    frame_anomalies,
                 },
             })
         }
@@ -282,6 +290,8 @@ mod tests {
                     phase: 2,
                     temp_c: 93.5,
                     target_flow_ml_s: f32::NAN,
+                    missed_cycles: 70_000,
+                    frame_anomalies: 3,
                     ..Default::default()
                 },
             }),
@@ -299,10 +309,32 @@ mod tests {
                     assert_eq!(a.valve, b.valve);
                     assert_eq!(a.status.standby_in_s, b.status.standby_in_s);
                     assert_eq!(a.lamps, b.lamps);
+                    assert_eq!(a.status.missed_cycles, b.status.missed_cycles);
+                    assert_eq!(a.status.frame_anomalies, b.status.frame_anomalies);
                 }
                 (a, b) => assert_eq!(a, b),
             }
             assert_eq!(decode(&buf[..n - 1]), Err(WireError::Incomplete));
         }
+    }
+
+    #[test]
+    fn decodes_actuators_without_the_trailing_counters() {
+        // an engine built before the counters: 8 bytes shorter, still decodes, counters 0
+        let a = ActuatorFrame {
+            cycle: 9,
+            heater: true,
+            status: EngineStatus { missed_cycles: 5, frame_anomalies: 1, temp_c: 90.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut buf = [0u8; MAX_FRAME];
+        let n = encode(&Message::Actuators(a), &mut buf);
+        let old_len = (n - 3 - 8) as u16;
+        buf[0..2].copy_from_slice(&old_len.to_le_bytes());
+        let (d, used) = decode(&buf[..n - 8]).unwrap();
+        assert_eq!(used, n - 8);
+        let Message::Actuators(b) = d else { panic!("{d:?}") };
+        assert!(b.heater && b.status.temp_c == 90.0);
+        assert_eq!((b.status.missed_cycles, b.status.frame_anomalies), (0, 0));
     }
 }

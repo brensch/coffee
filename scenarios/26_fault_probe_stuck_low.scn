@@ -1,6 +1,7 @@
 name "probe reading freezes a few degrees under setpoint: energy-balance heater check"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 12min
+sweep model heater.cutoff_tolerance_c = -5, 0, 5
 # v50: the controller is always on and boots into standby; the user turns the machine on.
 at 100ms: power on
 
@@ -8,7 +9,10 @@ at 100ms: power on
 # reading never shows, and the boiler climbs to the steam thermostat in brew mode. The heat delivered
 # minus the most the boiler can lose must show up as a rise; it doesn't, so HEATER_INEFFECTIVE.
 when engine.temp > 89 for 0s as frozen: set probe.fault = stuck
+when engine.faults has heater_ineffective as caught: mark "caught"
 
 expect eventually engine.faults has heater_ineffective from frozen by frozen+330s
-expect always boiler.temp < 160
+expect always heater.commanded == 0 from caught+0.1s
+# The firmware must act before the hardware has to.
+expect never thermostat.open == 1
 expect at frozen+350s: heater.power == 0

@@ -24,14 +24,14 @@ pub struct ModelConfig {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Meta {
     pub name: String,
     pub notes: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Mains {
     pub voltage_v: f64,
     pub frequency_hz: f64,
@@ -46,14 +46,18 @@ impl Default for Mains {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Heater {
     /// Element power at `rated_voltage_v`. Resistance is derived: R = V^2 / P.
     pub power_w: f64,
     pub rated_voltage_v: f64,
-    /// Bimetal safety thermostat in series with the element (body temperature).
+    /// The stock steam thermostat (bimetal, on the boiler body) left in series with the element:
+    /// nominal opening and re-closing temperatures. Stock GCP part: 145 C.
     pub cutoff_open_c: f64,
     pub cutoff_close_c: f64,
+    /// Part-to-part tolerance of that thermostat, added to both its opening and closing points
+    /// (sweep it: KSD-type bimetal discs are typically +-5 C).
+    pub cutoff_tolerance_c: f64,
     /// One-shot thermal fuse on the boiler body.
     pub thermal_fuse_c: f64,
 }
@@ -62,8 +66,9 @@ impl Default for Heater {
         Self {
             power_w: 1370.0,
             rated_voltage_v: 230.0,
-            cutoff_open_c: 170.0,
-            cutoff_close_c: 150.0,
+            cutoff_open_c: 145.0,
+            cutoff_close_c: 130.0,
+            cutoff_tolerance_c: 0.0,
             thermal_fuse_c: 184.0,
         }
     }
@@ -73,7 +78,7 @@ impl Default for Heater {
 /// portafilter/group, everything -> ambient. Brew water exchanges heat with the
 /// portafilter on its way to the puck (effectiveness-NTU).
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Thermal {
     pub ambient_c: f64,
     /// Air temperature inside the chassis (what a detached probe settles to).
@@ -116,7 +121,7 @@ impl Default for Thermal {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Hydraulics {
     /// Liquid-side compliance (hoses, boiler flex, trapped air), ml per bar.
     pub compliance_ml_per_bar: f64,
@@ -126,9 +131,14 @@ pub struct Hydraulics {
     pub opv_softness_bar: f64,
     /// Solenoid + shower screen resistance, bar per ml/s.
     pub valve_screen_r: f64,
-    /// Steam wand: liquid resistance (hot water) and vapour coefficient (g/s per bar).
+    /// Steam wand: liquid resistance (hot water), bar per ml/s.
     pub wand_liquid_r: f64,
-    pub wand_vapor_g_s_per_bar: f64,
+    /// Steam wand as a vapour orifice: choked mass flow per bar *absolute* boiler pressure
+    /// (Napier: m = C * A * p_abs), with a subsonic roll-off below the critical ratio.
+    pub wand_steam_g_s_per_bar_abs: f64,
+    /// Headspace (ml) over which the wand's pickup at the top of the boiler goes from
+    /// spitting water to dry steam.
+    pub wand_pickup_ml: f64,
     /// Slow seepage out of the sealed boiler circuit (pump check valve, solenoid
     /// seat), ml/s per bar. Sets how far thermal expansion pressurises the idle
     /// boiler and how fast it bleeds off. Fit from an idle pressure log.
@@ -143,14 +153,15 @@ impl Default for Hydraulics {
             opv_softness_bar: 0.4,
             valve_screen_r: 0.05,
             wand_liquid_r: 0.6,
-            wand_vapor_g_s_per_bar: 0.6,
+            wand_steam_g_s_per_bar_abs: 0.14,
+            wand_pickup_ml: 3.0,
             seep_ml_s_per_bar: 0.004,
         }
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Pump {
     /// (bar, cc/min) average flow at rated voltage and frequency, continuous running.
     /// Default: Ulka E5 datasheet.
@@ -186,7 +197,7 @@ impl Default for Pump {
 /// drips) -> Darcy flow whose resistance compacts with pressure, swells early and
 /// erodes with throughput.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Puck {
     pub dose_g: f64,
     /// Multiplier on resistance: >1 finer, <1 coarser.
@@ -225,7 +236,7 @@ impl Default for Puck {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Cup {
     /// First-order lag between leaving the basket and landing in the cup.
     pub drip_tau_s: f64,
@@ -238,13 +249,15 @@ impl Default for Cup {
 
 /// Bluetooth scale: sample-and-hold, transport latency, quantisation, noise.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Scale {
     pub connected: bool,
     pub period_s: f64,
     pub latency_s: f64,
     pub resolution_g: f64,
     pub noise_g: f64,
+    /// Extra noise (g RMS) while the pump is stroking: vibration through the drip tray.
+    pub vibration_noise_g: f64,
 }
 impl Default for Scale {
     fn default() -> Self {
@@ -254,6 +267,7 @@ impl Default for Scale {
             latency_s: 0.25,
             resolution_g: 0.1,
             noise_g: 0.03,
+            vibration_noise_g: 0.15,
         }
     }
 }
@@ -262,7 +276,7 @@ impl Default for Scale {
 /// wires to the board's socket, the MCP3421 (PGA 8, 18 bit, 2 uV/LSB, 3.75 SPS) reading the EMF and a
 /// TMP117 beside the socket reading the cold junction.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Thermocouple {
     /// Probe lag relative to the boiler body (M4 screw-in junction in the thermostat seat).
     pub tau_s: f64,
@@ -284,7 +298,7 @@ pub struct Thermocouple {
 impl Default for Thermocouple {
     fn default() -> Self {
         Self {
-            tau_s: 2.5,
+            tau_s: 6.0,
             input_gain: 0.993,
             offset_c: 0.0,
             noise_uv: 3.0,
@@ -297,7 +311,7 @@ impl Default for Thermocouple {
 
 /// 0.5-4.5 V ratiometric transducer on 5 V, through the 47k/100k divider.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PressureSensor {
     pub range_bar: f64,
     pub v_zero_mv: f64,
@@ -328,7 +342,7 @@ impl Default for PressureSensor {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Reservoir {
     pub capacity_ml: f64,
     pub initial_ml: f64,
@@ -345,7 +359,7 @@ impl Default for Reservoir {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Sim {
     /// Physics substeps per mains half-cycle.
     pub substeps: u32,
@@ -482,5 +496,36 @@ mod tests {
         let s = c.to_toml_string();
         let back = ModelConfig::from_toml_str(&s).unwrap();
         assert_eq!(back.thermal.boiler_mass_kg, 2.0);
+    }
+
+    #[test]
+    fn typos_in_any_section_are_rejected() {
+        // Missing keys still take defaults...
+        let c = ModelConfig::from_toml_str("[heater]\npower_w = 1000.0\n").unwrap();
+        assert_eq!(c.heater.power_w, 1000.0);
+        assert_eq!(c.heater.cutoff_open_c, 145.0);
+        // ...but a misspelt one is an error in every section, not a silent default.
+        for sec in [
+            "meta", "mains", "heater", "thermal", "hydraulics", "pump", "puck", "cup", "scale",
+            "thermocouple", "pressure_sensor", "reservoir", "sim",
+        ] {
+            let e = ModelConfig::from_toml_str(&format!("[{sec}]\nno_such_key = 1.0\n"));
+            assert!(e.is_err(), "[{sec}] accepted an unknown key");
+        }
+        assert!(ModelConfig::default().set_path("heater.cutoff_opn_c", 1.0).is_err());
+        assert!(ModelConfig::default().set_path("nosection.x", 1.0).is_err());
+    }
+
+    #[test]
+    fn shipped_models_load() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models");
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "toml") {
+                ModelConfig::load(&e.path()).unwrap();
+                n += 1;
+            }
+        }
+        assert!(n > 0);
     }
 }

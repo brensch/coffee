@@ -161,6 +161,12 @@ impl LogWriter {
     }
 
     pub fn push(&mut self, s: &SensorFrame, o: Outputs) {
+        // Cycles are consecutive within a chunk. A gap (the control loop skipped cycles it was
+        // too late for) ends the chunk, and the next one starts from the frame's own cycle, so
+        // the format (and every decoder) is unchanged: readers see the gap between chunks.
+        if self.ticks > 0 && s.cycle != self.prev.cycle.wrapping_add(1) {
+            self.seal();
+        }
         if self.ticks == 0 {
             self.clock.anchor(s.cycle, s.t_us);
             let b = State {
@@ -180,8 +186,7 @@ impl LogWriter {
         let mut flags = o.heater as u8 | (o.pump as u8) << 1 | (o.valve as u8) << 2;
         let flag_pos = self.body.len();
         self.body.push(0);
-        // Cycles are consecutive within a chunk.
-        let cycle = p.cycle.wrapping_add(1);
+        let cycle = p.cycle.wrapping_add(1); // == s.cycle (see above)
         let predicted = self.clock.predict(cycle);
         if s.t_us != predicted {
             flags |= 1 << 3;
@@ -436,5 +441,40 @@ mod tests {
         let overhead = 10 * (5 + BASELINE_LEN + 2);
         assert_eq!(bytes.len(), overhead + 600);
         assert_eq!(read(&bytes).len(), 600);
+    }
+
+    /// Skipped cycles (a late control loop jumps ahead) come back with their true cycle
+    /// numbers and times, also across the u32 cycle wrap.
+    #[test]
+    fn cycle_gaps_roundtrip() {
+        let mut w = LogWriter::new(60, 60.0);
+        let mut frames = Vec::new();
+        let start = u32::MAX - 100;
+        let mut cycle = start;
+        for i in 0..400u32 {
+            // gaps of 1..4 cycles here and there, one right across the wrap
+            let gap = match i {
+                40 | 41 => 3,
+                99 => 4,
+                150 => 2,
+                300 => 60,
+                _ => 1,
+            };
+            cycle = cycle.wrapping_add(if i == 0 { 0 } else { gap });
+            let k = cycle.wrapping_sub(start) as u64;
+            let s = SensorFrame {
+                cycle,
+                t_us: 1_000_000 + (k * 16_666_667 + 500) / 1000 + if i == 200 { 40 } else { 0 },
+                tc_uv: (i % 16 == 0).then_some(2_000 + i as i32),
+                pressure_mv: 300 + (i % 7) as u16,
+                ..Default::default()
+            };
+            let o = Outputs { heater: i % 2 == 0, pump: false, valve: false };
+            w.push(&s, o);
+            frames.push((s, o));
+        }
+        let got = read(&w.finish());
+        assert_eq!(got.len(), frames.len());
+        assert!(got == frames);
     }
 }

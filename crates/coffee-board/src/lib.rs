@@ -24,30 +24,34 @@ pub mod http;
 pub mod kv;
 pub mod link;
 pub mod mdns;
+pub mod ota;
 pub mod tc;
 pub mod ws;
 
 use coffee_io::EngineState;
 
-/// `coffee_node::Storage` over a shared [`kv::Kv`] (the firmware keeps the store in a
-/// static so the flush task and the node can both reach it).
-pub struct KvStorage<'a, F: embedded_storage::nor_flash::NorFlash>(
-    pub &'a critical_section::Mutex<core::cell::RefCell<kv::Kv<F>>>,
-);
+/// `coffee_node::Storage` over a [`kv::SharedKv`] (the firmware keeps the store in a static
+/// so the flush task, the network tasks and the node can all reach it).
+///
+/// The node lives in the control loop, so nothing here may wait: saves and listings only
+/// touch the RAM index, and a load that needs the flash while another task holds it reads
+/// as "absent". (After start-up the node doesn't load: `Node::prepare_http` hands storage
+/// reads back to the caller as `PreparedHttp::Load`.)
+pub struct KvStorage<'a, F: embedded_storage::nor_flash::NorFlash>(pub &'a kv::SharedKv<F>);
 
 impl<F: embedded_storage::nor_flash::NorFlash> coffee_node::Storage for KvStorage<'_, F>
 where
     F::Error: core::fmt::Debug,
 {
     fn load(&mut self, key: &str) -> Option<alloc::vec::Vec<u8>> {
-        critical_section::with(|cs| self.0.borrow_ref_mut(cs).get(key))
+        self.0.try_get(key).ok().flatten()
     }
     fn save(&mut self, key: &str, data: &[u8]) -> Result<(), alloc::string::String> {
-        critical_section::with(|cs| self.0.borrow_ref_mut(cs).put(key, data));
+        self.0.put(key, data);
         Ok(())
     }
     fn list(&mut self, prefix: &str) -> alloc::vec::Vec<alloc::string::String> {
-        critical_section::with(|cs| self.0.borrow_ref(cs).list(prefix))
+        self.0.list(prefix)
     }
 }
 
@@ -76,6 +80,13 @@ impl CycleClock {
     /// Time of tick `k` (the boundary between cycle `k - 1` and cycle `k`).
     pub fn tick_us(&self, k: u64) -> u64 {
         self.t0_us + (k * self.period_ns + 500) / 1000
+    }
+
+    /// The last tick at or before `t_us` (0 before `t0`): where a late control loop resumes.
+    pub fn tick_at(&self, t_us: u64) -> u64 {
+        let Some(d) = t_us.checked_sub(self.t0_us) else { return 0 };
+        // tick_us(k) <= t  <=>  (k * p + 500) / 1000 <= d  <=>  k * p <= (d + 1) * 1000 - 501
+        ((d + 1) * 1000 - 501) / self.period_ns
     }
 
     /// Time of ADC sample `i` of `n` in the cycle that starts at tick `k`. The
@@ -226,6 +237,27 @@ impl OtaGate {
     }
 }
 
+/// "The machine is moving water": the pump or valve is on, or a brew / hot-water draw is under
+/// way, or was within the last [`Activity::HOLD_MS`]. Flash erases (which stall the CPU for
+/// tens of ms) wait while this holds, and an OTA upload is aborted. The hold bridges the
+/// pump's off-cycles at partial duty, so a flush can't slip into a gap between strokes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Activity {
+    last_ms: Option<u64>,
+}
+
+impl Activity {
+    pub const HOLD_MS: u64 = 5000;
+
+    /// Call once per tick with what the engine just decided. Returns whether it's busy.
+    pub fn update(&mut self, t_ms: u64, state: EngineState, pump: bool, valve: bool) -> bool {
+        if pump || valve || matches!(state, EngineState::Brewing | EngineState::HotWater) {
+            self.last_ms = Some(t_ms);
+        }
+        self.last_ms.is_some_and(|l| t_ms.saturating_sub(l) < Self::HOLD_MS)
+    }
+}
+
 pub fn status_led(state: EngineState, faults: u16, t_ms: u64) -> bool {
     match state {
         _ if faults != 0 => t_ms % 200 < 100,
@@ -298,6 +330,36 @@ mod tests {
         }
         let mid = (s[0] + s[31]) / 2;
         assert!(mid.abs_diff((c.tick_us(10) + c.tick_us(11)) / 2) <= 1);
+    }
+
+    #[test]
+    fn tick_at_finds_the_last_tick() {
+        for hz in [50.0, 60.0, 59.94] {
+            let c = CycleClock::new(1_234, hz);
+            assert_eq!(c.tick_at(0), 0);
+            for k in [0u64, 1, 2, 59, 60, 61, 1_000, 5_184_000, 4_294_967_296] {
+                let t = c.tick_us(k);
+                assert_eq!(c.tick_at(t), k, "{hz} Hz, tick {k}");
+                assert_eq!(c.tick_at(t + 1), k);
+                assert_eq!(c.tick_at(c.tick_us(k + 1) - 1), k);
+            }
+        }
+    }
+
+    #[test]
+    fn activity_holds_across_pump_gaps() {
+        let mut a = Activity::default();
+        assert!(!a.update(0, EngineState::Ready, false, false));
+        // a pump at partial duty: busy on the off cycles too
+        assert!(a.update(1_000, EngineState::Steam, true, false));
+        assert!(a.update(1_017, EngineState::Steam, false, false));
+        assert!(a.update(5_999, EngineState::Steam, false, false));
+        assert!(!a.update(6_000, EngineState::Steam, false, false));
+        // a brew or hot-water draw is busy as a whole, pump or not
+        assert!(a.update(10_000, EngineState::Brewing, false, false));
+        assert!(a.update(60_000, EngineState::HotWater, false, false));
+        assert!(!a.update(65_000, EngineState::BrewDone, false, false));
+        assert!(a.update(65_001, EngineState::BrewDone, false, true));
     }
 
     #[test]

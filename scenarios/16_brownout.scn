@@ -7,6 +7,9 @@ at 100ms: power on
 at 20s: ramp mains.voltage_v to 102 over 10s
 when engine.state == ready as ready:
 
+# 72% heater power: slower, but the water still gets there and holds (physical, not the reading).
 expect eventually engine.state == ready by 12min
 expect never engine.state == fault
-expect always engine.temp < 96 from ready
+expect always boiler.water_temp < 96 from ready
+expect always boiler.water_temp > 90 and boiler.water_temp < 96 from ready+3min
+expect never thermostat.open == 1

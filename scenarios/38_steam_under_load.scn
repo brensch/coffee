@@ -1,0 +1,25 @@
+name "steam under a real wand load: the controller must push full heat"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 12min
+at 100ms: power on
+
+when engine.state == ready for 20s as warm: steam on
+when engine.temp > 136 for 20s as hot: wand open
+at hot+60s: wand close
+at hot+90s: steam off
+
+# The open wand draws ~1 kW of latent heat (~0.45 g/s at 2.4 bar); the element is 1.37 kW. The
+# probe is on the body, and the body is capped at safety.steam_body_max_c (138 C) so a stock
+# thermostat at the low end of its tolerance (140 C) never opens (scenario 39). With the body at
+# 138 C the water settles ~122 C under this load: ~1.1 bar. Letting the body run to a nominal
+# 145 C thermostat would hold ~1.5 bar but cycle a low-tolerance part off for ~15 C: a trade-off
+# (raise steam_body_max_c only on a machine whose thermostat is known to open at 145+).
+expect always steam.flow > 0.2 from hot+10s until hot+60s
+# Firmware behaviour: once the pressure sags (the load shows) the heater runs flat out until the
+# body reaches its cap, so the body sits at the cap (a +-3 C limit cycle: boost on/off against the
+# probe lag), never sagging away under the load.
+expect always boiler.temp > 134.5 from hot+5s until hot+60s
+expect always hydraulics.pressure > 1.0 from hot+15s until hot+60s
+expect never thermostat.open == 1
+expect never engine.state == fault
+expect never fuse.blown == 1

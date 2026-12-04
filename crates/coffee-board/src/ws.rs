@@ -98,7 +98,13 @@ pub fn decode(buf: &[u8], max: usize) -> Result<Option<(Frame, usize)>, TooBig> 
             i = 10;
             let mut b = [0u8; 8];
             b.copy_from_slice(&buf[2..10]);
-            u64::from_be_bytes(b) as usize
+            // compare as u64: on a 32-bit target `as usize` would truncate a huge length
+            // into a small one and slip past the limit
+            let len = u64::from_be_bytes(b);
+            if len > max as u64 {
+                return Err(TooBig);
+            }
+            len as usize
         }
         n => n as usize,
     };
@@ -169,5 +175,17 @@ mod tests {
         let e = encode(OP_PING, b"x");
         assert_eq!(decode(&e, 16).unwrap().unwrap().0.payload, b"x");
         assert_eq!(decode(&encode(OP_TEXT, &[0; 200]), 100), Err(TooBig));
+    }
+
+    #[test]
+    fn huge_64_bit_lengths_are_too_big_not_truncated() {
+        // 2^32 + 5: truncates to 5 on a 32-bit target
+        let mut f = alloc::vec![0x81, 127];
+        f.extend_from_slice(&(0x1_0000_0005u64).to_be_bytes());
+        f.extend_from_slice(b"hello");
+        assert_eq!(decode(&f, 4096), Err(TooBig));
+        let mut f = alloc::vec![0x81, 127];
+        f.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(decode(&f, 4096), Err(TooBig));
     }
 }

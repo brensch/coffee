@@ -23,6 +23,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
+/// Highest pressure a profile may ask for (target, or limit on a flow phase). At the default
+/// 11 bar over-pressure trip; the engine further clamps what it runs to 0.5 bar under the
+/// configured `safety.max_pressure_bar`, so a profile can never drive the machine into the trip.
+pub const MAX_PROFILE_PRESSURE_BAR: f32 = 11.0;
+/// Phase indices travel as a u8 with 0xFF meaning "not brewing".
+pub const MAX_PHASES: usize = 64;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Profile {
     pub name: String,
@@ -176,10 +183,12 @@ impl Phase {
     pub fn setpoint(&self, start: f32, t: f32) -> f32 {
         let end = self.target.value();
         let tr = self.transition;
-        if tr.curve == Curve::Instant || tr.over_s <= 0.0 {
+        // (written so a NaN ramp time or start value falls back to the target, never NaN)
+        if tr.curve == Curve::Instant || !(tr.over_s > 0.0) || !start.is_finite() {
             return end;
         }
-        start + (end - start) * tr.curve.apply(t / tr.over_s)
+        let v = start + (end - start) * tr.curve.apply(t / tr.over_s);
+        if v.is_finite() { v } else { end }
     }
 }
 
@@ -216,26 +225,84 @@ impl Profile {
         }
     }
 
+    /// Every number in a profile is range-checked and must be finite: profiles arrive from the
+    /// API, flash and community imports, and a NaN or infinity would otherwise reach the pump loop
+    /// (a NaN ramp time makes a NaN setpoint), the stop conditions (a NaN exit never fires) or
+    /// grind advice (a zero target resistance divides by zero). Pressures stay at or under
+    /// [`MAX_PROFILE_PRESSURE_BAR`]; the engine also clamps them under the configured trip.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if let Some(t) = self.temperature_c {
-            if !(t.is_finite() && (60.0..=105.0).contains(&t)) {
-                return Err("profile temperature out of range 60..105");
-            }
+        fn r(v: f32, lo: f32, hi: f32) -> bool {
+            v.is_finite() && v >= lo && v <= hi
+        }
+        /// Present values must be in range; absent is fine.
+        fn ro(v: Option<f32>, lo: f32, hi: f32) -> bool {
+            v.is_none_or(|v| r(v, lo, hi))
+        }
+        const P: f32 = MAX_PROFILE_PRESSURE_BAR;
+        if !ro(self.temperature_c, 60.0, 105.0) {
+            return Err("profile temperature out of range 60..105");
         }
         if self.phases.is_empty() {
             return Err("profile has no phases");
         }
+        if self.phases.len() > MAX_PHASES {
+            return Err("profile has more than 64 phases");
+        }
         for p in &self.phases {
             let v = p.target.value();
             match p.target {
-                Target::Pressure(_) if !(0.0..=12.0).contains(&v) => {
-                    return Err("pressure target out of range 0..12 bar");
+                Target::Pressure(_) if !r(v, 0.0, P) => {
+                    return Err("pressure target out of range 0..11 bar");
                 }
-                Target::Flow(_) if !(0.0..=12.0).contains(&v) => {
+                Target::Flow(_) if !r(v, 0.0, 12.0) => {
                     return Err("flow target out of range 0..12 ml/s");
                 }
                 _ => {}
             }
+            // `limit` is the max flow on a pressure phase and the max pressure on a flow phase
+            let limit_ok = match p.target {
+                Target::Pressure(_) => ro(p.limit, 0.0, 20.0),
+                Target::Flow(_) => ro(p.limit, 0.0, P),
+            };
+            if !limit_ok {
+                return Err("phase limit out of range (flow 0..20 ml/s, pressure 0..11 bar)");
+            }
+            if !r(p.transition.over_s, 0.0, 300.0) {
+                return Err("phase transition over_s out of range 0..300 s");
+            }
+            for e in &p.exit {
+                let ok = match *e {
+                    Exit::TimeS(v) => r(v, 0.0, 600.0),
+                    Exit::PressureAbove(v) | Exit::PressureBelow(v) => r(v, 0.0, 15.0),
+                    Exit::FlowAbove(v) | Exit::FlowBelow(v) => r(v, 0.0, 20.0),
+                    Exit::WeightAbove(v) => r(v, 0.0, 1000.0),
+                    Exit::PumpedAbove(v) => r(v, 0.0, 2000.0),
+                };
+                if !ok {
+                    return Err("phase exit condition out of range or not finite");
+                }
+            }
+        }
+        let s = &self.stop;
+        let positive = |v: Option<f32>, hi: f32| v.is_none_or(|v| v.is_finite() && v > 0.0 && v <= hi);
+        if !positive(s.weight_g, 1000.0) {
+            return Err("stop.weight_g out of range 0..1000 g");
+        }
+        if !positive(s.max_time_s, 600.0) {
+            return Err("stop.max_time_s out of range 0..600 s");
+        }
+        if !positive(s.volume_ml, 2000.0) {
+            return Err("stop.volume_ml out of range 0..2000 ml");
+        }
+        if s.volume_from_phase.is_some_and(|i| i as usize >= self.phases.len()) {
+            return Err("stop.volume_from_phase names a phase the profile doesn't have");
+        }
+        // grind advice takes the log of measured / target: zero, negative or non-finite never ends well
+        if !self.target_resistance.is_none_or(|v| r(v, 0.01, 1000.0)) {
+            return Err("target_resistance out of range 0.01..1000 bar per ml/s");
+        }
+        if !self.grind.is_none_or(|v| r(v, 0.05, 20.0)) {
+            return Err("grind out of range 0.05..20");
         }
         Ok(())
     }
@@ -324,5 +391,45 @@ mod tests {
         assert_eq!(ph.setpoint(1.0, 0.0), 1.0);
         assert_eq!(ph.setpoint(1.0, 2.0), 5.0);
         assert_eq!(ph.setpoint(1.0, 10.0), 9.0);
+        // a NaN ramp time or start value is the target, never NaN
+        let mut nan = ph.clone();
+        nan.transition.over_s = f32::NAN;
+        assert_eq!(nan.setpoint(1.0, 2.0), 9.0);
+        assert_eq!(ph.setpoint(f32::NAN, 2.0), 9.0);
+    }
+
+    #[test]
+    fn validate_rejects_every_bad_number() {
+        let ok = Profile::classic_9bar();
+        ok.validate().unwrap();
+        Profile::flush(10.0).validate().unwrap();
+        let bad: &[(&str, fn(&mut Profile))] = &[
+            ("target_resistance 0", |p| p.target_resistance = Some(0.0)),
+            ("target_resistance -1", |p| p.target_resistance = Some(-1.0)),
+            ("target_resistance NaN", |p| p.target_resistance = Some(f32::NAN)),
+            ("target_resistance inf", |p| p.target_resistance = Some(f32::INFINITY)),
+            ("grind 0", |p| p.grind = Some(0.0)),
+            ("grind NaN", |p| p.grind = Some(f32::NAN)),
+            ("pressure 12 (over the 11 bar trip)", |p| p.phases[2].target = Target::Pressure(12.0)),
+            ("pressure NaN", |p| p.phases[2].target = Target::Pressure(f32::NAN)),
+            ("flow-phase pressure limit 12", |p| p.phases[0].limit = Some(12.0)),
+            ("flow limit NaN", |p| p.phases[3].limit = Some(f32::NAN)),
+            ("over_s NaN", |p| p.phases[2].transition.over_s = f32::NAN),
+            ("over_s -1", |p| p.phases[2].transition.over_s = -1.0),
+            ("over_s inf", |p| p.phases[2].transition.over_s = f32::INFINITY),
+            ("exit time NaN", |p| p.phases[0].exit[1] = Exit::TimeS(f32::NAN)),
+            ("exit pressure inf", |p| p.phases[0].exit[0] = Exit::PressureAbove(f32::INFINITY)),
+            ("exit weight -1", |p| p.phases[1].exit[1] = Exit::WeightAbove(-1.0)),
+            ("stop weight 0", |p| p.stop.weight_g = Some(0.0)),
+            ("stop weight NaN", |p| p.stop.weight_g = Some(f32::NAN)),
+            ("stop max_time inf", |p| p.stop.max_time_s = Some(f32::INFINITY)),
+            ("stop volume -5", |p| p.stop.volume_ml = Some(-5.0)),
+            ("volume_from_phase 9", |p| p.stop.volume_from_phase = Some(9)),
+        ];
+        for (why, f) in bad {
+            let mut p = ok.clone();
+            f(&mut p);
+            assert!(p.validate().is_err(), "accepted: {why}");
+        }
     }
 }

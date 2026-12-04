@@ -1,0 +1,12 @@
+name "heater SSR fails open while heating: heater-ineffective, no false thermal trips"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 12min
+at 100ms: power on
+
+at 30s: set heater_triac.fault = stuck_off; mark "ssr open"
+when engine.faults has heater_ineffective as caught:
+
+expect eventually engine.faults has heater_ineffective by 230s
+expect always heater.commanded == 0 from caught+0.1s
+expect never engine.faults has over_temp or engine.faults has temp_runaway or engine.faults has temp_implausible
+expect never thermostat.open == 1

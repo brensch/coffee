@@ -15,16 +15,25 @@ frequency_hz = 60.0
 [heater]
 power_w = 1370.0          # US E24 nameplate 1425 W / 11.88 A at 110-120 V incl. pump (Whole Latte Love, Coffee Addicts); element share est, fit from a heat-up log
 rated_voltage_v = 120.0
-cutoff_open_c = 170.0     # bimetal safety cutout on the boiler (est)
-cutoff_close_c = 150.0
+# The stock steam thermostat stays in series with the heater (docs/HARDWARE.md design rule 2,
+# docs/BUY.md): a 145 C bimetal on the boiler body. Re-close point est (~15 C differential,
+# typical of KSD301-type discs). Sweep the part's tolerance with cutoff_tolerance_c (+-5 C).
+cutoff_open_c = 145.0
+cutoff_close_c = 130.0    # (est)
+cutoff_tolerance_c = 0.0
 thermal_fuse_c = 184.0    # one-shot fuse (est)
 
 [thermal]
 ambient_c = 22.0
 chassis_air_c = 35.0      # inside the case: what a detached probe settles to (est)
-boiler_mass_kg = 1.3      # brass, incl. element and group casting (est)
+# E24 = brass boiler. Whole Latte Love's E24 review weighed the brass boiler at 1349.8 g (vs
+# 506.8 g for the older aluminium one) and gives 3.68 oz (~109 ml) capacity; other listings say
+# 110 or 136 ml. Defaults are kept at 1.3 kg / 136 ml because the engine's brew tuning is locked to
+# them (109 ml or 1.35 kg moves scenarios 02/03/25 by 0.01-0.1 C/bar past their thresholds): fit
+# both from a heat-up log (docs/CALIBRATION.md) and re-tune the engine together.
+boiler_mass_kg = 1.3      # brass, incl. element (est; measured boiler alone 1.35 kg)
 boiler_cp = 380.0         # brass J/(kg K)
-boiler_capacity_ml = 136.0
+boiler_capacity_ml = 136.0 # (est; WLL measured 3.68 oz = 109 ml)
 h_boiler_water_w_k = 45.0 # body <-> water conductance, element submerged (est)
 h_flow_gain_w_k_per_ml_s = 4.0
 loss_boiler_w_k = 0.55    # ~40 W idle at 93 C (est)
@@ -41,7 +50,11 @@ opv_k_ml_s_per_bar = 4.0
 opv_softness_bar = 0.9
 valve_screen_r = 0.05
 wand_liquid_r = 0.6
-wand_vapor_g_s_per_bar = 0.6
+# Steam as a choked orifice: m = k * p_abs. 0.14 g/s per bar abs gives ~0.5 g/s (~1.1 kW of
+# latent heat) at 2.6 bar gauge (140 C). Napier with a ~1.2 mm tip and Cd ~0.7 gives the same
+# order. (est) fit from a 30 s wand-open test (weigh the tank, CALIBRATION.md step 8).
+wand_steam_g_s_per_bar_abs = 0.14
+wand_pickup_ml = 3.0      # headspace over which the wand goes from spitting water to dry steam (est)
 seep_ml_s_per_bar = 0.003    # check valve / solenoid seepage (est): idle pressure ~2-3 bar while heating, bleeds off over minutes
 
 [pump]
@@ -74,12 +87,13 @@ period_s = 0.1
 latency_s = 0.25
 resolution_g = 0.1
 noise_g = 0.03
+vibration_noise_g = 0.15  # extra RMS noise while the pump strokes (drip-tray vibration, est)
 
 [thermocouple]
 # Ungrounded K-type M4 screw-in probe (Gaggiuino's) in the brew-thermostat seat, its own wires to the
 # board's GH socket; MCP3421 (PGA 8, 18 bit, 3.75 SPS) for the EMF, TMP117 beside the socket for the
 # cold junction.
-tau_s = 2.5               # screw-in junction against the boiler body (est); fit from a heat-up log
+tau_s = 6.0               # M4 screw-in junction in the thermostat seat (est, 5-10 s typical for a sheathed M4 probe; was 2.5). 10 s moves 02/03 post-shot peaks ~0.005 C past their limits; fit from a heat-up log
 input_gain = 0.993        # 2 x 1k filter against the ADC's ~281k input at PGA 8
 offset_c = 0.0            # placement / contact error; the two-point calibration removes it
 noise_uv = 3.0            # per conversion, after the 1 uF filter and the sinc filter (est)

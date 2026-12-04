@@ -11,13 +11,24 @@
 //!   other app slot, activated, then the board reboots into it.
 //! - `/api/*`: queued for the control task, which owns the node (`link.rs`): it
 //!   runs `Node::prepare_http`, the same API the PC engine uses, and this task
-//!   encodes the reply. 503 if the queue is full, 504 if no reply in 1.5 s.
+//!   encodes the reply (history streamed straight to the socket). 503 if the queue is
+//!   full, 504 if no reply in 1.5 s.
 //! - anything else: the embedded UI (gzip), with `index.html` for unknown paths.
+//!
+//! The API is unauthenticated on the LAN. Every request passes `coffee_board::http::check`
+//! first (Host must be the device's, Origin same-origin, state-changing requests JSON), so
+//! other web pages can't drive the machine through a LAN user's browser; there are no CORS
+//! headers. Request bodies are sized from Content-Length, at most `MAX_BODY` each and
+//! `BODY_BUDGET` across all workers; at most `MAX_WS` WebSockets hold a worker.
 
 use crate::assets::ASSETS;
 use crate::link::{self, LINK, TELEMETRY};
 use crate::store::{self, WIFI_CHANGED};
 use alloc::string::ToString;
+use coffee_board::ota::{self, ImageCheck};
+use coffee_node::PreparedHttp;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use embassy_sync::mutex::Mutex;
 use alloc::vec;
 use alloc::vec::Vec;
 use coffee_api::ServerMsg;
@@ -37,13 +48,22 @@ use static_cell::StaticCell;
 const HOSTNAME: &str = "coffee";
 const MDNS_NAME: &str = "coffee.local";
 pub const HTTP_WORKERS: usize = 4;
-/// Largest non-OTA request body (profiles and config are a few KB).
-const MAX_BODY: usize = 32 * 1024;
+/// WebSockets at once: each holds a worker for as long as it's open, so this leaves at least
+/// two workers for HTTP.
+const MAX_WS: usize = 2;
+/// Largest non-OTA request body. The largest real ones are profiles (the biggest community
+/// profile is ~4.6 KB of JSON; the node refuses more than `coffee_node::MAX_PROFILE_JSON`, 8 KB)
+/// and the config (~2 KB).
+const MAX_BODY: usize = 12 * 1024;
+/// Request-body bytes all workers may hold at once.
+const BODY_BUDGET: usize = 24 * 1024;
+/// The whole request head must arrive within this (a slow client can't hold a worker).
+const HEAD_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Node events for WebSocket clients. Each client subscribes; a slow client
 /// lags (skips messages) instead of blocking anyone.
-static EVENTS: PubSubChannel<CriticalSectionRawMutex, ServerMsg, 16, HTTP_WORKERS, 1> = PubSubChannel::new();
+static EVENTS: PubSubChannel<CriticalSectionRawMutex, ServerMsg, 16, MAX_WS, 1> = PubSubChannel::new();
 
 /// Called by the control loop for every node event. Never blocks.
 pub fn publish(e: ServerMsg) {
@@ -99,7 +119,7 @@ fn station_config(c: &store::WifiCreds) -> Option<Config> {
 async fn wifi_task(mut wifi: WifiController<'static>) {
     loop {
         WIFI_CHANGED.reset();
-        let Some(creds) = store::wifi_creds() else {
+        let Some(creds) = store::wifi_creds().await else {
             store::update_net(|n| *n = store::NetState::default());
             let _ = wifi.disconnect_async().await;
             WIFI_CHANGED.wait().await;
@@ -260,26 +280,67 @@ async fn http_worker(stack: Stack<'static>, id: usize) {
     }
 }
 
-async fn serve(sock: &mut TcpSocket<'_>, client: &mut link::NodeClient) {
-    // ---- request head ----
-    let mut buf = vec![0u8; http::MAX_HEAD];
+/// Read until the head is complete, into `buf`; returns the bytes read.
+async fn read_head(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(http::Request, usize), Option<(u16, &'static str)>> {
     let mut have = 0;
-    let req = loop {
+    loop {
         match http::parse_head(&buf[..have]) {
-            Ok(r) => break r,
+            Ok(r) => return Ok((r, have)),
             Err(http::HeadError::Incomplete) => {}
-            Err(_) => return respond(sock, 400, "application/json", "", &json_err("bad request")).await,
+            Err(_) => return Err(Some((400, "bad request"))),
         }
         if have == buf.len() {
-            return respond(sock, 413, "application/json", "", &json_err("head too large")).await;
+            return Err(Some((413, "head too large")));
         }
-        match with_timeout(IO_TIMEOUT, sock.read(&mut buf[have..])).await {
-            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
-            Ok(Ok(n)) => have += n,
+        match sock.read(&mut buf[have..]).await {
+            Ok(0) | Err(_) => return Err(None),
+            Ok(n) => have += n,
         }
+    }
+}
+
+/// Request-body bytes held by all workers together, bounded by `BODY_BUDGET`.
+static BODY_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// A reservation of `BODY_BYTES`, returned when dropped.
+struct BodyGrant(usize);
+
+impl BodyGrant {
+    fn take(n: usize) -> Option<Self> {
+        BODY_BYTES
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| used.checked_add(n).filter(|&u| u <= BODY_BUDGET))
+            .ok()
+            .map(|_| BodyGrant(n))
+    }
+}
+
+impl Drop for BodyGrant {
+    fn drop(&mut self) {
+        BODY_BYTES.fetch_sub(self.0, Ordering::AcqRel);
+    }
+}
+
+/// Only one history reply is built at a time (its row copy is ~29 KB).
+static HISTORY: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
+
+async fn serve(sock: &mut TcpSocket<'_>, client: &mut link::NodeClient) {
+    // ---- request head: all of it within HEAD_TIMEOUT, however slowly it trickles in ----
+    let mut buf = vec![0u8; http::MAX_HEAD];
+    let (req, have) = match with_timeout(HEAD_TIMEOUT, read_head(sock, &mut buf)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(Some((status, msg)))) => return respond(sock, status, "application/json", "", &json_err(msg)).await,
+        Ok(Err(None)) | Err(_) => return,
     };
-    let leftover = buf[req.head_len..have].to_vec();
+    // Bytes that arrived with the head and belong to the body; anything past Content-Length
+    // (a pipelined request, junk) is not ours.
+    let extra = &buf[req.head_len..have];
+    let leftover = &extra[..extra.len().min(req.content_length)];
     let path_only = req.path.split('?').next().unwrap_or("/");
+
+    // DNS rebinding, cross-site requests, cross-site WebSockets (see `http::check`).
+    if let Err(refusal) = http::check(&req, HOSTNAME) {
+        return respond(sock, refusal.status(), "application/json", "", &json_err(refusal.message())).await;
+    }
 
     if path_only == "/api/ws" {
         return match &req.ws_key {
@@ -288,28 +349,59 @@ async fn serve(sock: &mut TcpSocket<'_>, client: &mut link::NodeClient) {
         };
     }
     if req.method == "POST" && path_only == "/api/ota" {
-        return ota(sock, req.content_length, leftover).await;
+        let first = leftover.to_vec();
+        drop(buf);
+        return ota(sock, req.content_length, first).await;
     }
     if path_only == "/api/device" {
         let body = crate::usb::status_json().to_string();
         return respond(sock, 200, "application/json", "Cache-Control: no-store\r\n", body.as_bytes()).await;
     }
     if path_only.starts_with("/api/") {
-        if req.content_length > MAX_BODY {
+        let len = req.content_length;
+        if len > MAX_BODY {
             return respond(sock, 413, "application/json", "", &json_err("body too large")).await;
         }
-        let mut body = leftover;
-        while body.len() < req.content_length {
-            let mut chunk = [0u8; 1024];
-            match with_timeout(IO_TIMEOUT, sock.read(&mut chunk)).await {
-                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
-                Ok(Ok(n)) => body.extend_from_slice(&chunk[..n]),
-            }
+        // Sized exactly from Content-Length, within the workers' shared body budget.
+        let Some(_grant) = BodyGrant::take(len) else {
+            return respond(sock, 503, "application/json", "", &json_err("busy, try again")).await;
+        };
+        let mut body = Vec::new();
+        if body.try_reserve_exact(len).is_err() {
+            return respond(sock, 503, "application/json", "", &json_err("out of memory, try again")).await;
         }
-        body.truncate(req.content_length);
-        // The control task routes it and copies out what the reply needs; the JSON
-        // encoding happens here, in this worker.
-        let r = link::http(client, &req.method, &req.path, body).await.unwrap_or_else(link::error_response);
+        body.extend_from_slice(leftover);
+        body.resize(len, 0);
+        let mut got = leftover.len();
+        drop(buf);
+        let read_body = async {
+            while got < len {
+                match sock.read(&mut body[got..]).await {
+                    Ok(0) | Err(_) => return false,
+                    Ok(n) => got += n,
+                }
+            }
+            true
+        };
+        if !matches!(with_timeout(IO_TIMEOUT, read_body).await, Ok(true)) {
+            return;
+        }
+        // One history reply at a time: its row copy is the largest thing a request allocates.
+        let _history = if path_only == "/api/telemetry/history" {
+            match with_timeout(Duration::from_secs(5), HISTORY.lock()).await {
+                Ok(g) => Some(g),
+                Err(_) => return respond(sock, 503, "application/json", "", &json_err("busy, try again")).await,
+            }
+        } else {
+            None
+        };
+        // The control task routes it and copies out what the reply needs; reading flash (an
+        // old shot) and the JSON encoding happen here, in this worker.
+        let r = match link::prepared(client, &req.method, &req.path, body).await {
+            Ok(PreparedHttp::History(snap)) => return stream_history(sock, &snap).await,
+            Ok(p) => p.finish(),
+            Err(e) => link::error_response(e),
+        };
         return respond(sock, r.status, "application/json", "Cache-Control: no-store\r\n", &r.body).await;
     }
 
@@ -331,7 +423,43 @@ async fn serve(sock: &mut TcpSocket<'_>, client: &mut link::NodeClient) {
     let _ = write_all(sock, body).await;
 }
 
+/// `/api/telemetry/history`: the node handed over its raw rows (~24 bytes each); encode them
+/// here a piece at a time, straight to the socket. Peak memory is the row copy plus one
+/// ~1.5 KB piece, never the whole document.
+async fn stream_history(sock: &mut TcpSocket<'_>, snap: &coffee_node::history::HistorySnapshot) {
+    const PIECE: usize = 1024;
+    let mut piece = Vec::with_capacity(PIECE + 512);
+    // First pass: the exact length, for Content-Length (yielding between pieces).
+    let mut len = 0;
+    let mut enc = snap.json();
+    loop {
+        let more = enc.fill(&mut piece, PIECE);
+        len += piece.len();
+        piece.clear();
+        if !more {
+            break;
+        }
+        embassy_futures::yield_now().await;
+    }
+    if write_all(sock, &http::response_head(200, "application/json", len, "Cache-Control: no-store\r\n")).await.is_err() {
+        return;
+    }
+    let mut enc = snap.json();
+    loop {
+        let more = enc.fill(&mut piece, PIECE);
+        if write_all(sock, &piece).await.is_err() {
+            return;
+        }
+        piece.clear();
+        if !more {
+            return;
+        }
+    }
+}
+
 async fn websocket(sock: &mut TcpSocket<'_>, key: &str) {
+    // At most MAX_WS at once (the channel's subscriber limit), so the other workers stay free
+    // for HTTP.
     let Ok(mut sub) = EVENTS.subscriber() else {
         return respond(sock, 503, "application/json", "", &json_err("too many websocket clients")).await;
     };
@@ -379,14 +507,37 @@ async fn websocket(sock: &mut TcpSocket<'_>, key: &str) {
                         }
                     }
                 }
+                if inbuf.len() > 4096 + 14 {
+                    return; // a frame header claiming more than we accept never completes
+                }
             }
         }
     }
 }
 
-/// Stream an app image into the other OTA slot, activate it, reboot.
+/// Whether an upload may continue: the gate still armed (both rockers still on, pump and
+/// valve idle) and no water moving. Checked before every sector.
+fn ota_allowed() -> Result<(), (u16, &'static str)> {
+    if store::BUSY.load(Ordering::Relaxed) {
+        return Err((409, "the machine is busy (pump/valve/shot)"));
+    }
+    if !store::OTA_ARMED.load(Ordering::Relaxed) {
+        return Err((403, "OTA needs physical presence: steam rocker on, then brew rocker on, hold 3 s, keep both on during the upload"));
+    }
+    Ok(())
+}
+
+/// Refuse an upload. Anything written so far is a partial image: wipe its first sector.
+async fn ota_abort(sock: &mut TcpSocket<'_>, base: u32, written: usize, status: u16, m: &str) {
+    if written > 0 {
+        store::ota_invalidate(base).await;
+    }
+    respond(sock, status, "application/json", "", &json_err(m)).await
+}
+
+/// Stream an app image into the other OTA slot, checking it as it goes; activate it, reboot.
 async fn ota(sock: &mut TcpSocket<'_>, len: usize, first: Vec<u8>) {
-    let (base, size) = match store::ota_target() {
+    let (base, size) = match store::ota_target().await {
         Ok(t) => t,
         Err(e) => return respond(sock, 500, "application/json", "", &json_err(&e)).await,
     };
@@ -394,26 +545,28 @@ async fn ota(sock: &mut TcpSocket<'_>, len: usize, first: Vec<u8>) {
         let m = alloc::format!("image is {len} bytes; the slot holds {size}");
         return respond(sock, 413, "application/json", "", &json_err(&m)).await;
     }
-    if store::BUSY.load(core::sync::atomic::Ordering::Relaxed) {
-        return respond(sock, 409, "application/json", "", &json_err("a shot is running")).await;
-    }
-    if !store::OTA_ARMED.load(core::sync::atomic::Ordering::Relaxed) {
-        let m = "OTA needs physical presence: steam rocker on, then brew rocker on, hold 3 s, then upload";
-        return respond(sock, 403, "application/json", "", &json_err(m)).await;
+    if let Err((status, m)) = ota_allowed() {
+        return respond(sock, status, "application/json", "", &json_err(m)).await;
     }
     const SECTOR: usize = 4096;
-    let mut pending = first;
+    let mut check = ImageCheck::new(ota::PROJECT_MACHINE, size as usize);
+    let mut pending = Vec::with_capacity(SECTOR + 1460);
+    pending.extend_from_slice(&first[..first.len().min(len)]);
+    drop(first);
     let mut written = 0usize;
     let mut got = pending.len();
     let mut chunk = vec![0u8; 1460];
     loop {
         while pending.len() >= SECTOR || (got >= len && !pending.is_empty()) {
             let take = pending.len().min(SECTOR);
-            if written == 0 && pending[0] != 0xE9 {
-                return respond(sock, 400, "application/json", "", &json_err("not an ESP app image (use espflash save-image)")).await;
+            if let Err(e) = check.feed(&pending[..take]) {
+                return ota_abort(sock, base, written, 400, &alloc::format!("{e}")).await;
             }
-            if let Err(e) = store::ota_write(base + written as u32, &pending[..take]) {
-                return respond(sock, 500, "application/json", "", &json_err(&e)).await;
+            if let Err((status, m)) = ota_allowed() {
+                return ota_abort(sock, base, written, status, m).await;
+            }
+            if let Err(e) = store::ota_write(base + written as u32, &pending[..take]).await {
+                return ota_abort(sock, base, written, 500, &e).await;
             }
             written += take;
             pending.drain(..take);
@@ -422,21 +575,32 @@ async fn ota(sock: &mut TcpSocket<'_>, len: usize, first: Vec<u8>) {
             break;
         }
         match with_timeout(IO_TIMEOUT, sock.read(&mut chunk)).await {
-            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return, // incomplete upload: old slot stays active
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
+                // incomplete upload: the old slot stays active
+                if written > 0 {
+                    store::ota_invalidate(base).await;
+                }
+                return;
+            }
             Ok(Ok(n)) => {
-                let n = n.min(len - got);
+                let n = n.min(len - got); // never past Content-Length
                 pending.extend_from_slice(&chunk[..n]);
                 got += n;
             }
         }
     }
-    if let Err(e) = store::ota_activate() {
-        return respond(sock, 500, "application/json", "", &json_err(&e)).await;
+    if let Err(e) = check.finish() {
+        return ota_abort(sock, base, written, 400, &alloc::format!("{e}")).await;
+    }
+    if let Err((status, m)) = ota_allowed() {
+        return ota_abort(sock, base, written, status, m).await;
+    }
+    if let Err(e) = store::ota_activate().await {
+        return ota_abort(sock, base, written, 500, &e).await;
     }
     let body = alloc::format!(r#"{{"ok":true,"written":{written},"rebooting":true}}"#);
     respond(sock, 200, "application/json", "", body.as_bytes()).await;
     let _ = with_timeout(Duration::from_secs(1), sock.flush()).await;
     Timer::after_millis(300).await;
-    store::reboot();
+    store::reboot().await
 }
-

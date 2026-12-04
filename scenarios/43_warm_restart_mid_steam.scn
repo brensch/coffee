@@ -1,0 +1,18 @@
+name "engine restarts mid-steam with a hot, pressurised boiler: boots to standby, nothing on"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 12min
+at 100ms: power on
+
+when engine.state == ready for 20s as warm: steam on
+when engine.temp > 136 for 10s as hot: wand open
+# Watchdog / brown-out reset: outputs drop for the 0.5 s boot, then a fresh engine meets a
+# boiler at ~2 bar with the power and steam rockers already closed (positions, not requests).
+at hot+5s: restart engine 500ms; mark "restart"
+at hot+20s: wand close
+
+expect at hot+6s: engine.restarts == 1
+expect always engine.state == standby from hot+6s until hot+5min
+expect always heater.commanded == 0 from hot+5.1s
+expect always pump.on == 0 from hot+5.1s
+expect always valve.open == 0 from hot+5.1s
+expect never fuse.blown == 1

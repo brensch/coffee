@@ -1,0 +1,15 @@
+name "3-way valve stuck open: no false faults, the boiler stays vented"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+at 100ms: power on
+
+when engine.state == ready for 30s as warm: set valve.fault = stuck_open
+at warm+60s: brew on
+when engine.state == brew_done as done:
+at done+2s: brew off
+
+expect always hydraulics.pressure < 0.5 from warm+10s until warm+60s
+expect eventually engine.state == brew_done from warm+60s by warm+130s
+expect always boiler.water_temp < 97 from warm
+expect never fuse.blown == 1
+expect never engine.faults has pump_stuck_on

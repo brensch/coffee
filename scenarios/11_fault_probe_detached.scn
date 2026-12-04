@@ -1,12 +1,18 @@
 name "probe falls out of its hole: heater-ineffective detection"
 machine "../models/gaggia_classic_pro_e24_120v.toml"
 duration 18min
+# The stock steam thermostat's part tolerance (145 C +-5): the firmware must not lean on it.
+sweep model heater.cutoff_tolerance_c = -5, 0, 5
 # v50: the controller is always on and boots into standby; the user turns the machine on.
 at 100ms: power on
 
 when engine.state == ready for 20s as warm: set probe.fault = detached
+when engine.faults has heater_ineffective or engine.faults has temp_implausible as caught: mark "caught"
 
-# The probe now cools towards chassis air, so a naive PID would cook the boiler.
+# The probe now cools towards chassis air, so a naive PID would cook the boiler. From 93 C at
+# full power the body reaches the steam thermostat (~145 C) in ~40 s: a sensor fault is the
+# firmware's to catch, so it must stop heating before the thermostat has to.
 expect eventually engine.faults has heater_ineffective from warm by warm+150s
-expect always boiler.temp < 172
-expect at warm+170s: heater.power == 0
+expect always heater.commanded == 0 from caught+0.1s
+expect never thermostat.open == 1
+expect never fuse.blown == 1

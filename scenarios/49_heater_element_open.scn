@@ -1,0 +1,12 @@
+name "heater element burns open while ready: heater-ineffective, no false thermal trips"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 16min
+at 100ms: power on
+
+when engine.state == ready for 30s as warm: set heater.element = open
+when engine.faults has heater_ineffective as caught:
+
+# Ready needs little heat (~40 W of losses): the energy balance only sees the shortfall slowly.
+expect eventually engine.faults has heater_ineffective from warm by warm+400s
+expect always heater.commanded == 0 from caught+0.1s
+expect never engine.faults has over_temp or engine.faults has temp_runaway or engine.faults has temp_implausible

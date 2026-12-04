@@ -57,13 +57,14 @@ pub fn status_json() -> serde_json::Value {
         "platform": "esp32c6",
         "uptime_s": Instant::now().as_secs(),
         "heap_free": esp_alloc::HEAP.free(),
-        "storage_pending": store::with_kv(|k| k.pending()),
+        "storage_pending": store::store().pending(),
         "wifi": store::net_state(),
         "state": t.state,
         "temp_c": t.temp_c,
         "pressure_bar": t.pressure_bar,
         "faults": t.faults,
         "api_queue": LINK.queued(),
+        "control": crate::control::timing_json(),
     })
 }
 
@@ -79,12 +80,12 @@ async fn handle(line: &str, client: &mut link::NodeClient) {
             if let Err(e) = console::check_wifi(&ssid, &password) {
                 return err(e);
             }
-            match store::set_wifi(Some(&WifiCreds { ssid: ssid.clone(), password })) {
+            match store::set_wifi(Some(&WifiCreds { ssid: ssid.clone(), password })).await {
                 Ok(()) => reply(json!({"ok": true, "ssid": ssid, "note": "connecting; poll status for wifi.ip"})),
                 Err(e) => err(e),
             }
         }
-        Cmd::WifiClear => match store::set_wifi(None) {
+        Cmd::WifiClear => match store::set_wifi(None).await {
             Ok(()) => reply(json!({"ok": true})),
             Err(e) => err(e),
         },
@@ -111,7 +112,7 @@ async fn handle(line: &str, client: &mut link::NodeClient) {
         Cmd::Reboot => {
             reply(json!({"ok": true}));
             Timer::after(Duration::from_millis(100)).await; // let the reply out
-            store::reboot()
+            store::reboot().await
         }
     }
 }

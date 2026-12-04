@@ -22,21 +22,27 @@
 //!   the handler (`Node::prepare_http`) only copies data out, and the JSON
 //!   encoding happens in the requesting task;
 //! - the RTC watchdog (250 ms) is fed once per completed tick, so a stalled loop
-//!   resets the chip, and every pin drops to off.
+//!   resets the chip, and every pin drops to off;
+//! - a loop that wakes up late (a flash erase stalls the CPU for tens of ms) never replays
+//!   the cycles it missed: it skips ahead to the current one, whose frame carries the true
+//!   `cycle` (so the engine sees the gap; the outputs stayed latched meanwhile) and the
+//!   samples actually taken. Overruns are counted (`timing_json`, in `/api/device`);
+//! - the I2C bus has a hardware SCL timeout and a 2 ms software timeout per transaction, so
+//!   a stuck bus is a missing reading (the engine's sensor faults), not a watchdog reset.
 
-use crate::link::{self, BUDGET_US, LINK, MAX_PER_CYCLE, TELEMETRY};
+use crate::link::{self, BUDGET_US, HttpReply, LINK, MAX_PER_CYCLE, TELEMETRY};
 use crate::store::{BUSY, NodeT, OTA_ARMED};
 use crate::usb;
 use coffee_api::ServerMsg;
 use coffee_board::tc::{self, Mcp3421};
-use coffee_board::{CycleClock, Debounce, OtaGate, Oversample, ratiometric, status_led};
-use coffee_io::{EngineState, SensorFrame, input};
+use coffee_board::{Activity, CycleClock, Debounce, OtaGate, Oversample, ratiometric, status_led};
+use coffee_io::{SensorFrame, input};
 use coffee_node::tlog::{LogWriter, Outputs};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_time::{Instant, Timer};
 use esp_hal::analog::adc::{Adc, AdcCalCurve, AdcConfig, Attenuation};
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::i2c::master::{Config as I2cConfig, I2c};
+use esp_hal::i2c::master::{BusTimeout, Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::peripherals::{self, ADC1};
 use esp_hal::rtc_cntl::{Rtc, RwdtStage};
 use esp_hal::time::{Duration, Rate};
@@ -48,6 +54,26 @@ const SAMPLES: u32 = 32;
 const DEBOUNCE_CYCLES: u8 = 3;
 /// The watchdog resets the chip (all outputs drop to off) if the loop stalls.
 const WATCHDOG_MS: u64 = 250;
+
+/// Ticks completed since boot (saturating): `store::validator` waits on it.
+pub static GOOD_TICKS: AtomicU32 = AtomicU32::new(0);
+/// Late wake-ups that skipped one or more whole cycles, and how many cycles in all.
+static OVERRUNS: AtomicU32 = AtomicU32::new(0);
+static SKIPPED: AtomicU32 = AtomicU32::new(0);
+/// Lateness of the tick (wake-up time minus scheduled time), worst and latest overrun, in us.
+static MAX_LATE_US: AtomicU32 = AtomicU32::new(0);
+static LAST_LATE_US: AtomicU32 = AtomicU32::new(0);
+
+/// Control-loop timing for `/api/device` and the console's `status`.
+pub fn timing_json() -> serde_json::Value {
+    serde_json::json!({
+        "ticks": GOOD_TICKS.load(Ordering::Relaxed),
+        "overruns": OVERRUNS.load(Ordering::Relaxed),
+        "skipped_cycles": SKIPPED.load(Ordering::Relaxed),
+        "max_late_us": MAX_LATE_US.load(Ordering::Relaxed),
+        "last_overrun_late_us": LAST_LATE_US.load(Ordering::Relaxed),
+    })
+}
 
 pub struct Pins {
     pub rtc: peripherals::RTC_TIMER<'static>,
@@ -117,9 +143,18 @@ pub async fn run(p: Pins, mut node: NodeT) {
     let mut adc = Adc::new(p.adc1, adc_cfg);
 
     // I2C at 100 kHz: a 4-byte MCP3421 poll is ~0.5 ms, well inside the tick's budget, and the
-    // slow edges suit the short bus beside the mains section. A stuck bus returns an error (the
-    // driver's timeout), which reads as "no conversion": the engine's TC_ADC fault after 1 s.
-    let mut i2c = I2c::new(p.i2c, I2cConfig::default().with_frequency(Rate::from_khz(100)))
+    // slow edges suit the short bus beside the mains section. On the C6 the driver's defaults
+    // have no timeout at all (the SCL timeout is disabled and there is no software deadline), so
+    // a stuck bus would hang the loop until the watchdog fires. Both are set: SCL frozen for ~20
+    // bus cycles (0.2 ms) is a hardware timeout, and any transaction gets 2 ms in all (the longest
+    // one here, the TMP117 read, takes ~0.5 ms). On a timeout the driver resets the controller and
+    // clocks the bus free (9 SCL pulses). The error reads as "no reading" (`Thermo`), which the
+    // engine turns into its TC_ADC / COLD_JUNCTION faults; `Thermo` backs off a failing bus.
+    let i2c_cfg = I2cConfig::default()
+        .with_frequency(Rate::from_khz(100))
+        .with_timeout(BusTimeout::BusCycles(20))
+        .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(2)));
+    let mut i2c = I2c::new(p.i2c, i2c_cfg)
         .unwrap()
         .with_sda(p.sda)
         .with_scl(p.scl);
@@ -140,6 +175,7 @@ pub async fn run(p: Pins, mut node: NodeT) {
     let mut steam = Debounce::primed(DEBOUNCE_CYCLES, steam_sw.is_low());
     let mut power = Debounce::primed(DEBOUNCE_CYCLES, power_sw.is_low());
     let mut ota_gate = OtaGate::default();
+    let mut activity = Activity::default();
     let (mut p_acc, mut v5_acc) = (Oversample::default(), Oversample::default());
     // Last raw (uncorrected) readings: the fallback when a cycle has no samples, so the rail
     // correction is applied once per reading and never compounds.
@@ -153,7 +189,13 @@ pub async fn run(p: Pins, mut node: NodeT) {
     loop {
         // ---- one mains cycle of sampling: [tick k, tick k+1) ----
         let mut p_fresh = false;
+        let cycle_end = clock.tick_us(k + 1);
         for i in 0..SAMPLES {
+            // Late (the CPU was stalled): the samples left would all land at once, outside their
+            // slots. Keep the ones taken; the mean is over whatever this cycle actually got.
+            if now_us() >= cycle_end {
+                break;
+            }
             until(clock.sample_us(k, i, SAMPLES)).await;
             if let Ok(mv) = nb::block!(adc.read_oneshot(&mut ch_pressure)) {
                 p_acc.push(mv);
@@ -166,9 +208,24 @@ pub async fn run(p: Pins, mut node: NodeT) {
                 }
             }
         }
-        k = k.wrapping_add(1);
-        let t = clock.tick_us(k);
+        k += 1;
+        let mut t = clock.tick_us(k);
         until(t).await;
+        // Woken late by one or more whole cycles: don't replay them back to back. Jump to the
+        // current cycle; its frame carries the true cycle number and time, so the engine sees the
+        // gap (the outputs stayed latched at the last frame's values meanwhile).
+        let woke = now_us();
+        let due = clock.tick_at(woke);
+        if due > k {
+            let late = woke - t;
+            OVERRUNS.fetch_add(1, Ordering::Relaxed);
+            SKIPPED.fetch_add((due - k).min(u32::MAX as u64) as u32, Ordering::Relaxed);
+            let late = late.min(u32::MAX as u64) as u32;
+            MAX_LATE_US.fetch_max(late, Ordering::Relaxed);
+            LAST_LATE_US.store(late, Ordering::Relaxed);
+            k = due;
+            t = clock.tick_us(k);
+        }
 
         // ---- tick k: frame for the cycle that just ended ----
         v5_mv = v5_acc.take(v5_mv);
@@ -196,7 +253,7 @@ pub async fn run(p: Pins, mut node: NodeT) {
             inputs |= input::SCALE_OK;
         }
         let s = SensorFrame {
-            cycle: k as u32,
+            cycle: k as u32, // wraps after ~828 days at 60 Hz; consumers use wrapping arithmetic
             t_us: t,
             tc_uv,
             cj_cc,
@@ -217,7 +274,8 @@ pub async fn run(p: Pins, mut node: NodeT) {
             o.set_level(on.into());
         }
         rtc.rwdt.feed();
-        BUSY.store(a.status.state == EngineState::Brewing, Ordering::Relaxed);
+        GOOD_TICKS.store(GOOD_TICKS.load(Ordering::Relaxed).saturating_add(1), Ordering::Relaxed); // only this task writes it
+        BUSY.store(activity.update(t / 1000, a.status.state, a.pump, a.valve), Ordering::Relaxed);
         // OTA physical presence (coffee_board::OtaGate): steam rocker on, then brew on, held 3 s with
         // the pump and valve idle. A LAN client can't flip a rocker.
         OTA_ARMED.store(ota_gate.update(t / 1000, s.inputs, a.status.state, a.pump, a.valve), Ordering::Relaxed);
@@ -246,7 +304,10 @@ pub async fn run(p: Pins, mut node: NodeT) {
         LINK.serve(
             MAX_PER_CYCLE,
             || now_us().saturating_sub(start) < BUDGET_US,
-            |q: link::HttpReq| node.prepare_http(&q.method, &q.path, &q.body),
+            |q: link::HttpReq| HttpReply {
+                prepared: node.prepare_http_with(&q.method, &q.path, &q.body, q.loaded.as_ref()),
+                req: q,
+            },
         );
     }
 }
@@ -259,32 +320,58 @@ struct Thermo {
     adc_configured: bool,
     /// The TMP117 answered with its device ID.
     cj_present: bool,
+    /// No bus traffic before this tick (retry slot or back-off).
+    next_try: u64,
+    /// Bus errors in a row: past `BACKOFF_AFTER` the bus is left alone for `BACKOFF_TICKS`
+    /// between attempts (each failing attempt may spend the driver's timeout and bus clear).
+    fails: u32,
 }
 
 impl Thermo {
     /// Re-probe a chip that's missing or misconfigured this often (ticks): ~1 s.
     const RETRY_TICKS: u64 = 64;
+    const BACKOFF_AFTER: u32 = 3;
+    /// ~10 s: a dead bus costs one short attempt per 10 s, not one per second.
+    const BACKOFF_TICKS: u64 = 600;
+
+    /// A transaction failed on the bus: retry later, and less often while it keeps failing.
+    fn bus_error(&mut self, k: u64) {
+        self.fails = self.fails.saturating_add(1);
+        self.next_try = k + if self.fails >= Self::BACKOFF_AFTER { Self::BACKOFF_TICKS } else { Self::RETRY_TICKS };
+    }
 
     /// One tick's poll: the conversion (if a fresh one landed) and, with it, the cold junction.
     /// Every error is a `None`: the engine times the faults (TC_ADC, COLD_JUNCTION), so a chip
     /// that stops answering can never freeze the temperature.
     fn poll(&mut self, i2c: &mut I2c<'_, esp_hal::Blocking>, k: u64) -> (Option<i32>, Option<i16>) {
+        if k < self.next_try {
+            return (None, None);
+        }
         if !self.adc_configured {
-            if k % Self::RETRY_TICKS != 0 {
-                return (None, None);
-            }
             self.adc_configured = i2c.write(tc::MCP3421_ADDR, &[tc::MCP3421_CONFIG]).is_ok();
+            if self.adc_configured {
+                self.fails = 0;
+            } else {
+                self.bus_error(k);
+            }
             return (None, None);
         }
         let mut b = [0u8; 4];
         let uv = match i2c.read(tc::MCP3421_ADDR, &mut b).map(|_| tc::mcp3421_decode(b)) {
             Ok(Mcp3421::Fresh(uv)) => uv,
             Ok(Mcp3421::Stale) => return (None, None),
-            Ok(Mcp3421::Misconfigured) | Err(_) => {
-                self.adc_configured = false;   // rewrite the config on the next retry slot
+            Ok(Mcp3421::Misconfigured) => {
+                self.adc_configured = false; // rewrite the config on the next retry slot
+                self.next_try = k + Self::RETRY_TICKS;
+                return (None, None);
+            }
+            Err(_) => {
+                self.adc_configured = false;
+                self.bus_error(k);
                 return (None, None);
             }
         };
+        self.fails = 0;
         (Some(uv), self.cold_junction(i2c))
     }
 

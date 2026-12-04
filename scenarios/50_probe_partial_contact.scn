@@ -1,0 +1,19 @@
+name "probe in poor contact with its seat: reads 7 C low and 30 s late"
+machine "../models/gaggia_classic_pro_e24_120v.toml"
+duration 20min
+sweep model heater.cutoff_tolerance_c = -5, 0, 5
+at 0s: set probe.partial_offset = -7; set probe.partial_tau = 30; set probe.fault = partial
+at 100ms: power on
+
+when engine.state == ready for 4min as warm: brew on
+when engine.state == brew_done as done:
+at done+3s: brew off
+
+# A believable reading that is simply wrong: no range, step or energy check can see a constant
+# offset, so the engine holds the *reading* at 93 and the water sits ~7 C hot.
+# Measured worst case (model): ~104 C water during the shot, ~108.7 C in the post-shot overshoot
+# (brew boost reads the lagging probe), ~100 C idle. Undetected by the engine: see the report.
+expect always boiler.water_temp < 110
+expect always boiler.water_temp < 105 from warm until done
+expect never thermostat.open == 1
+expect never fuse.blown == 1

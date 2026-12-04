@@ -3,7 +3,7 @@
 use crate::ast::*;
 use anyhow::{Result, anyhow, bail};
 use coffee_io::{EngineState, fault};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// What a scenario can see and poke. Implemented by the emulator.
 pub trait World {
@@ -49,6 +49,116 @@ struct Ramp {
     over: f64,
 }
 
+/// How far back (seconds) a label-relative time may reach (`at done-1s`, `until done-1s`).
+/// Expectations are evaluated against recorded samples, so a negative offset is honoured
+/// exactly; the samples are kept for this long.
+pub const MAX_LOOKBACK_S: f64 = 120.0;
+
+/// One recorded sample of every signal the expectations read.
+struct Sample {
+    seq: u64,
+    t: f64,
+    vals: Vec<f64>,
+}
+
+/// A read-only view of a recorded sample, for evaluating conditions after the fact.
+struct Snap<'a> {
+    idx: &'a HashMap<String, usize>,
+    vals: &'a [f64],
+}
+
+impl World for Snap<'_> {
+    fn get(&self, name: &str) -> Option<f64> {
+        self.idx.get(name).map(|&i| self.vals[i])
+    }
+    fn set(&mut self, path: &str, _: &Value) -> Result<()> {
+        bail!("cannot set `{path}` on a recorded sample")
+    }
+}
+
+/// Per-expectation progress through the recorded samples.
+#[derive(Clone, Debug, Default)]
+struct Progress {
+    /// Next sample (by sequence number) to classify.
+    next_seq: u64,
+    /// Samples evaluated inside the window.
+    evaluated: u64,
+    /// Some evaluated sample had a NaN operand.
+    nan_seen: bool,
+    /// Description of the last evaluation (for "never happened" messages).
+    last_desc: String,
+}
+
+/// A window bound as known at the current time.
+#[derive(Clone, Copy, Debug)]
+enum Bound {
+    /// No bound given.
+    Open,
+    /// Resolved to a time.
+    At(f64),
+    /// The label has not fired yet: the bound is later than this time.
+    After(f64),
+    /// The label never fired and never will (end of the run).
+    Never,
+}
+
+/// Where a sample falls relative to a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Before,
+    In,
+    After,
+    Undecided,
+}
+
+const EPS: f64 = 1e-9;
+
+fn place(ts: f64, from: Bound, until: Bound) -> Place {
+    let f = match from {
+        Bound::Open => Place::In,
+        Bound::At(f) => {
+            if ts >= f - EPS {
+                Place::In
+            } else {
+                Place::Before
+            }
+        }
+        Bound::After(l) => {
+            if ts <= l {
+                Place::Before
+            } else {
+                Place::Undecided
+            }
+        }
+        Bound::Never => Place::Before,
+    };
+    if f == Place::Before {
+        return Place::Before;
+    }
+    let u = match until {
+        Bound::Open | Bound::Never => Place::In,
+        Bound::At(u) => {
+            if ts <= u + EPS {
+                Place::In
+            } else {
+                Place::After
+            }
+        }
+        Bound::After(l) => {
+            if ts <= l {
+                Place::In
+            } else {
+                Place::Undecided
+            }
+        }
+    };
+    match (f, u) {
+        (_, Place::After) => Place::After,
+        (Place::Undecided, _) | (_, Place::Undecided) => Place::Undecided,
+        _ => Place::In,
+    }
+}
+
 pub struct Runner {
     pub sc: Scenario,
     labels: HashMap<String, f64>,
@@ -56,6 +166,16 @@ pub struct Runner {
     hold_since: Vec<Option<f64>>,
     ramps: Vec<Ramp>,
     outcomes: Vec<Outcome>,
+    progress: Vec<Progress>,
+    /// Signals the expectations read, and their column in a sample.
+    sig_idx: HashMap<String, usize>,
+    sig_names: Vec<String>,
+    samples: VecDeque<Sample>,
+    next_seq: u64,
+    /// Time of the newest sample dropped from the buffer.
+    trimmed_to: f64,
+    /// How long samples are kept (the largest negative label offset, plus margin).
+    keep_s: f64,
     pub events: Vec<(f64, String)>,
     pub ended: bool,
 }
@@ -92,51 +212,97 @@ fn operand(world: &dyn World, o: &Operand, other: &Operand) -> Result<f64> {
     }
 }
 
-/// Evaluate a condition. Returns the truth value and a human description of the
-/// operands for failure messages.
-pub fn eval(world: &dyn World, c: &Cond) -> Result<(bool, String)> {
+/// Result of evaluating a condition: its truth value, whether any comparison had a NaN
+/// (undefined) operand, and a human description of the operands for failure messages.
+#[derive(Clone, Debug)]
+pub struct Eval {
+    pub value: bool,
+    pub nan: bool,
+    pub desc: String,
+}
+
+impl Eval {
+    /// True only when the condition holds and every operand was defined.
+    pub fn holds(&self) -> bool {
+        self.value && !self.nan
+    }
+}
+
+/// Evaluate a condition, keeping track of NaN operands. A comparison with a NaN operand is
+/// false and flags `nan`; the flag propagates through `and`, `or` and `not`, so `not (x > 1)`
+/// with x = NaN is still flagged rather than silently true.
+pub fn eval_full(world: &dyn World, c: &Cond) -> Result<Eval> {
     Ok(match c {
         Cond::Cmp(a, op, b) => {
             let x = operand(world, a, b)?;
             let y = operand(world, b, a)?;
-            let r = match op {
-                CmpOp::Lt => x < y,
-                CmpOp::Le => x <= y,
-                CmpOp::Gt => x > y,
-                CmpOp::Ge => x >= y,
-                CmpOp::Eq => (x - y).abs() < 1e-9,
-                // NaN (signal undefined) counts as "not equal".
-                CmpOp::Ne => (x - y).abs().is_nan() || (x - y).abs() >= 1e-9,
-                CmpOp::Has => (x as u64) & (y as u64) != 0,
-            };
+            let nan = x.is_nan() || y.is_nan();
+            let r = !nan
+                && match op {
+                    CmpOp::Lt => x < y,
+                    CmpOp::Le => x <= y,
+                    CmpOp::Gt => x > y,
+                    CmpOp::Ge => x >= y,
+                    CmpOp::Eq => (x - y).abs() < 1e-9,
+                    CmpOp::Ne => (x - y).abs() >= 1e-9,
+                    CmpOp::Has => (x as u64) & (y as u64) != 0,
+                };
             let name = match a {
                 Operand::Signal(s) => s.clone(),
                 _ => "lhs".into(),
             };
             let shown = match (a, x) {
+                (_, x) if x.is_nan() => "NaN".to_string(),
                 (Operand::Signal(s), x) if s == "engine.state" => {
                     EngineState::from_u8(x as u8).name().to_string()
                 }
                 (Operand::Signal(s), x) if s == "engine.faults" => fault_names(x as u16),
                 _ => format!("{x:.3}"),
             };
-            (r, format!("{name}={shown}"))
+            let mut desc = format!("{name}={shown}");
+            if y.is_nan() {
+                desc.push_str(", rhs=NaN");
+            }
+            Eval {
+                value: r,
+                nan,
+                desc,
+            }
         }
         Cond::And(a, b) => {
-            let (x, dx) = eval(world, a)?;
-            let (y, dy) = eval(world, b)?;
-            (x && y, format!("{dx}, {dy}"))
+            let x = eval_full(world, a)?;
+            let y = eval_full(world, b)?;
+            Eval {
+                value: x.value && y.value,
+                nan: x.nan || y.nan,
+                desc: format!("{}, {}", x.desc, y.desc),
+            }
         }
         Cond::Or(a, b) => {
-            let (x, dx) = eval(world, a)?;
-            let (y, dy) = eval(world, b)?;
-            (x || y, format!("{dx}, {dy}"))
+            let x = eval_full(world, a)?;
+            let y = eval_full(world, b)?;
+            Eval {
+                value: x.value || y.value,
+                nan: x.nan || y.nan,
+                desc: format!("{}, {}", x.desc, y.desc),
+            }
         }
         Cond::Not(a) => {
-            let (x, d) = eval(world, a)?;
-            (!x, d)
+            let x = eval_full(world, a)?;
+            Eval {
+                value: !x.value,
+                nan: x.nan,
+                desc: x.desc,
+            }
         }
     })
+}
+
+/// Evaluate a condition. Returns the truth value (false whenever an operand is NaN) and a
+/// human description of the operands for failure messages.
+pub fn eval(world: &dyn World, c: &Cond) -> Result<(bool, String)> {
+    let e = eval_full(world, c)?;
+    Ok((e.holds(), e.desc))
 }
 
 pub fn fault_names(mask: u16) -> String {
@@ -187,6 +353,42 @@ impl Runner {
                 bail!("unknown signal `{s}`");
             }
         }
+        // Signals recorded per sample: everything the expectations read.
+        let mut sig_names = vec![];
+        for e in &sc.expects {
+            signals_in(&e.cond, &mut sig_names);
+        }
+        sig_names.sort();
+        sig_names.dedup();
+        let sig_idx = sig_names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i))
+            .collect();
+        // Look-back: the most negative label-relative offset an expectation uses.
+        let mut look_back: f64 = 0.0;
+        for e in &sc.expects {
+            let refs: Vec<&TimeRef> = match &e.kind {
+                ExpectKind::Always { from, until } | ExpectKind::Never { from, until } => {
+                    [from, until].into_iter().flatten().collect()
+                }
+                ExpectKind::Eventually { from, by } => [from, by].into_iter().flatten().collect(),
+                ExpectKind::At(t) => vec![t],
+            };
+            for r in refs {
+                if r.label.is_some() && r.offset_s < 0.0 {
+                    if -r.offset_s > MAX_LOOKBACK_S {
+                        bail!(
+                            "line {}: `{}` looks back {:.1}s before its label; at most {MAX_LOOKBACK_S:.0}s is kept",
+                            e.line,
+                            e.source,
+                            -r.offset_s
+                        );
+                    }
+                    look_back = look_back.max(-r.offset_s);
+                }
+            }
+        }
         let n = sc.rules.len();
         let m = sc.expects.len();
         Ok(Self {
@@ -196,9 +398,180 @@ impl Runner {
             hold_since: vec![None; n],
             ramps: vec![],
             outcomes: vec![Outcome::Pending; m],
+            progress: vec![Progress::default(); m],
+            sig_idx,
+            sig_names,
+            samples: VecDeque::new(),
+            next_seq: 0,
+            trimmed_to: f64::NEG_INFINITY,
+            keep_s: look_back + 1.0,
             events: vec![],
             ended: false,
         })
+    }
+
+    /// A window bound as known now (`now` = time of the newest sample; `done` = the run is over,
+    /// so labels that have not fired never will).
+    fn bound(&self, t: &Option<TimeRef>, now: f64, done: bool) -> Bound {
+        match t {
+            None => Bound::Open,
+            Some(tr) => match self.resolve(tr) {
+                Some(x) => Bound::At(x),
+                None if done => Bound::Never,
+                // The label fires at a later step, so the bound is after now + offset.
+                None => Bound::After(now + tr.offset_s),
+            },
+        }
+    }
+
+    /// Classify and evaluate recorded samples for every pending expectation.
+    fn evaluate(&mut self, now: f64, done: bool) -> Result<()> {
+        for i in 0..self.sc.expects.len() {
+            if self.outcomes[i] != Outcome::Pending {
+                continue;
+            }
+            let e = self.sc.expects[i].clone();
+            if let ExpectKind::At(tr) = &e.kind {
+                let Some(at) = self.resolve(tr) else { continue };
+                if at <= self.trimmed_to {
+                    self.outcomes[i] = Outcome::Fail(format!(
+                        "t={at:.2}s is before the oldest kept sample (look-back over {:.0}s)",
+                        self.keep_s
+                    ));
+                    continue;
+                }
+                let Some(s) = self.samples.iter().find(|s| s.t >= at - EPS) else {
+                    continue;
+                };
+                let ev = eval_full(
+                    &Snap {
+                        idx: &self.sig_idx,
+                        vals: &s.vals,
+                    },
+                    &e.cond,
+                )?;
+                self.outcomes[i] = if ev.nan {
+                    Outcome::Fail(format!("at t={:.2}s: NaN operand ({})", s.t, ev.desc))
+                } else if ev.value {
+                    Outcome::Pass
+                } else {
+                    Outcome::Fail(format!("at t={:.2}s: {}", s.t, ev.desc))
+                };
+                continue;
+            }
+            let (from, until) = match &e.kind {
+                ExpectKind::Always { from, until } | ExpectKind::Never { from, until } => {
+                    (from, until)
+                }
+                ExpectKind::Eventually { from, by } => (from, by),
+                ExpectKind::At(_) => unreachable!(),
+            };
+            let fb = self.bound(from, now, done);
+            let ub = self.bound(until, now, done);
+            let start = self.progress[i].next_seq;
+            let first = self.samples.front().map_or(self.next_seq, |s| s.seq);
+            let mut k = start.max(first) - first;
+            while let Some(s) = self.samples.get(k as usize) {
+                let p = place(s.t, fb, ub);
+                if p == Place::Undecided {
+                    break;
+                }
+                k += 1;
+                self.progress[i].next_seq = s.seq + 1;
+                match p {
+                    Place::Before | Place::Undecided => continue,
+                    Place::After => {
+                        if let ExpectKind::Eventually { .. } = e.kind {
+                            let Bound::At(b) = ub else { unreachable!() };
+                            let pr = &self.progress[i];
+                            let nan = if pr.nan_seen { "; NaN operand seen" } else { "" };
+                            self.outcomes[i] = Outcome::Fail(if pr.evaluated == 0 {
+                                format!("window closed at t={b:.2}s before it opened")
+                            } else {
+                                format!("not met by t={b:.2}s ({}{nan})", pr.last_desc)
+                            });
+                            break;
+                        }
+                        continue;
+                    }
+                    Place::In => {}
+                }
+                let ev = eval_full(
+                    &Snap {
+                        idx: &self.sig_idx,
+                        vals: &s.vals,
+                    },
+                    &e.cond,
+                )?;
+                let pr = &mut self.progress[i];
+                pr.evaluated += 1;
+                pr.nan_seen |= ev.nan;
+                pr.last_desc = ev.desc.clone();
+                let ts = s.t;
+                match &e.kind {
+                    ExpectKind::Always { .. } if ev.nan => {
+                        self.outcomes[i] =
+                            Outcome::Fail(format!("NaN operand at t={ts:.2}s ({})", ev.desc));
+                    }
+                    ExpectKind::Always { .. } if !ev.value => {
+                        self.outcomes[i] =
+                            Outcome::Fail(format!("violated at t={ts:.2}s ({})", ev.desc));
+                    }
+                    ExpectKind::Never { .. } if ev.nan => {
+                        self.outcomes[i] =
+                            Outcome::Fail(format!("NaN operand at t={ts:.2}s ({})", ev.desc));
+                    }
+                    ExpectKind::Never { .. } if ev.value => {
+                        self.outcomes[i] =
+                            Outcome::Fail(format!("happened at t={ts:.2}s ({})", ev.desc));
+                    }
+                    ExpectKind::Eventually { .. } if ev.holds() => {
+                        self.outcomes[i] = Outcome::Pass;
+                        self.events.push((ts, format!("satisfied: {}", e.source)));
+                    }
+                    _ => {}
+                }
+                if self.outcomes[i] != Outcome::Pending {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the expectation signals at time `t`, then drop samples nobody needs any more.
+    fn record(&mut self, t: f64, world: &dyn World) {
+        let vals = self
+            .sig_names
+            .iter()
+            .map(|n| world.get(n).unwrap_or(f64::NAN))
+            .collect();
+        self.samples.push_back(Sample {
+            seq: self.next_seq,
+            t,
+            vals,
+        });
+        self.next_seq += 1;
+    }
+
+    fn trim(&mut self, now: f64) {
+        // Every pending window expectation has classified everything before its cursor.
+        let min_cursor = (0..self.sc.expects.len())
+            .filter(|&i| {
+                self.outcomes[i] == Outcome::Pending
+                    && !matches!(self.sc.expects[i].kind, ExpectKind::At(_))
+            })
+            .map(|i| self.progress[i].next_seq)
+            .min()
+            .unwrap_or(u64::MAX);
+        while let Some(s) = self.samples.front() {
+            if s.t < now - self.keep_s && s.seq < min_cursor {
+                self.trimmed_to = s.t;
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
     }
 
     fn resolve(&self, t: &TimeRef) -> Option<f64> {
@@ -299,108 +672,68 @@ impl Runner {
             self.ramps.remove(i);
         }
 
-        // Expectations.
-        for i in 0..self.sc.expects.len() {
-            if self.outcomes[i] != Outcome::Pending {
-                if !matches!(
-                    self.sc.expects[i].kind,
-                    ExpectKind::Always { .. } | ExpectKind::Never { .. }
-                ) {
-                    continue;
-                }
-                if matches!(self.outcomes[i], Outcome::Fail(_)) {
-                    continue;
-                }
-            }
-            let e = self.sc.expects[i].clone();
-            let in_window = |from: &Option<TimeRef>, until: &Option<TimeRef>| -> bool {
-                let after = match from {
-                    None => true,
-                    Some(f) => self.resolve(f).is_some_and(|ft| t >= ft),
-                };
-                let before = match until {
-                    None => true,
-                    Some(u) => self.resolve(u).is_none_or(|ut| t <= ut),
-                };
-                after && before
-            };
-            match &e.kind {
-                ExpectKind::Always { from, until } => {
-                    if in_window(from, until) {
-                        let (ok, d) = eval(world, &e.cond)?;
-                        if !ok {
-                            self.outcomes[i] =
-                                Outcome::Fail(format!("violated at t={t:.2}s ({d})"));
-                        }
-                    }
-                }
-                ExpectKind::Never { from, until } => {
-                    if in_window(from, until) {
-                        let (ok, d) = eval(world, &e.cond)?;
-                        if ok {
-                            self.outcomes[i] =
-                                Outcome::Fail(format!("happened at t={t:.2}s ({d})"));
-                        }
-                    }
-                }
-                ExpectKind::Eventually { from, by } => {
-                    if in_window(from, &None) {
-                        let (ok, _) = eval(world, &e.cond)?;
-                        if ok {
-                            self.outcomes[i] = Outcome::Pass;
-                            self.events.push((t, format!("satisfied: {}", e.source)));
-                        } else if let Some(b) = by.as_ref().and_then(|b| self.resolve(b))
-                            && t > b
-                        {
-                            let (_, d) = eval(world, &e.cond)?;
-                            self.outcomes[i] = Outcome::Fail(format!("not met by t={b:.2}s ({d})"));
-                        }
-                    }
-                }
-                ExpectKind::At(tr) => {
-                    if let Some(at) = self.resolve(tr)
-                        && t >= at
-                    {
-                        let (ok, d) = eval(world, &e.cond)?;
-                        self.outcomes[i] = if ok {
-                            Outcome::Pass
-                        } else {
-                            Outcome::Fail(format!("at t={t:.2}s: {d}"))
-                        };
-                    }
-                }
-            }
-        }
+        // Expectations: evaluated against the recorded sample, so a window bound or an `at` time
+        // relative to a label that fires later (`until done-1s`, `at done-1s`) is honoured exactly.
+        self.record(t, world);
+        self.evaluate(t, false)?;
+        self.trim(t);
         Ok(())
     }
 
-    /// Close out the run: anything still pending is resolved.
+    /// Close out the run: anything still pending is resolved. A window that never opened, or
+    /// opened but was never evaluated, fails: a check that never ran is not a pass.
     pub fn finish(mut self, t: f64) -> Report {
+        // Labels that have not fired never will: settle every remaining sample.
+        if let Err(e) = self.evaluate(t, true) {
+            for o in self.outcomes.iter_mut() {
+                if *o == Outcome::Pending {
+                    *o = Outcome::Fail(format!("evaluation error: {e:#}"));
+                }
+            }
+        }
         for (i, e) in self.sc.expects.iter().enumerate() {
             if self.outcomes[i] != Outcome::Pending {
                 continue;
             }
-            let window_started = |f: &Option<TimeRef>| match f {
-                None => true,
-                Some(f) => match &f.label {
-                    None => true,
-                    Some(l) => self.labels.contains_key(l),
-                },
+            let unfired = |f: &Option<TimeRef>| {
+                f.as_ref()
+                    .and_then(|f| f.label.clone())
+                    .filter(|l| !self.labels.contains_key(l))
+            };
+            let pr = &self.progress[i];
+            let never_ran = |from: &Option<TimeRef>| match unfired(from) {
+                Some(l) => format!("window never started (label `{l}` never fired)"),
+                None => format!(
+                    "window never evaluated: it does not overlap the run (ended at t={t:.2}s)"
+                ),
             };
             self.outcomes[i] = match &e.kind {
                 ExpectKind::Always { from, .. } | ExpectKind::Never { from, .. } => {
-                    if window_started(from) {
-                        Outcome::Pass
+                    if pr.evaluated == 0 {
+                        Outcome::Fail(never_ran(from))
                     } else {
-                        Outcome::Fail("window never started (label never fired)".into())
+                        Outcome::Pass
                     }
                 }
-                ExpectKind::Eventually { .. } => {
-                    Outcome::Fail(format!("never happened (ran to t={t:.1}s)"))
+                ExpectKind::Eventually { from, .. } => {
+                    if pr.evaluated == 0 {
+                        Outcome::Fail(never_ran(from))
+                    } else if pr.nan_seen {
+                        Outcome::Fail(format!(
+                            "never happened (ran to t={t:.1}s; NaN operand seen, last {})",
+                            pr.last_desc
+                        ))
+                    } else {
+                        Outcome::Fail(format!(
+                            "never happened (ran to t={t:.1}s; last {})",
+                            pr.last_desc
+                        ))
+                    }
                 }
-                ExpectKind::At(_) => {
-                    Outcome::Fail("time never reached (label never fired or run too short)".into())
-                }
+                ExpectKind::At(tr) => Outcome::Fail(match unfired(&Some(tr.clone())) {
+                    Some(l) => format!("time never reached (label `{l}` never fired)"),
+                    None => format!("time never reached (run ended at t={t:.2}s)"),
+                }),
             };
         }
         Report {
@@ -421,6 +754,7 @@ impl Runner {
         }
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -496,5 +830,205 @@ expect never boiler.temp > 90
             state: 0.0,
         };
         assert!(Runner::new(sc, &w).is_err());
+    }
+
+    /// Runs `src` for `secs` at 100 Hz. `temp` is a step: 0 until `step_at`, then 100;
+    /// `heater.power` is NaN throughout when `nan_heater`; `engine.state` becomes `brew_done`
+    /// (label `done` in the scripts) at `step_at`.
+    fn run_toy(src: &str, secs: f64, step_at: f64, nan_heater: bool) -> Report {
+        let sc = parse(src).unwrap();
+        let mut w = Toy {
+            t: 0.0,
+            temp: 0.0,
+            heater: if nan_heater { f64::NAN } else { 0.0 },
+            state: EngineState::Brewing as u8 as f64,
+        };
+        let mut r = Runner::new(sc, &w).unwrap();
+        r.step(0.0, &mut w).unwrap();
+        let n = (secs * 100.0).round() as usize;
+        for k in 1..=n {
+            w.t = k as f64 / 100.0;
+            if w.t >= step_at - 1e-9 {
+                w.temp = 100.0;
+                w.state = EngineState::BrewDone as u8 as f64;
+            }
+            r.step(w.t, &mut w).unwrap();
+        }
+        r.finish(w.t)
+    }
+
+    fn outcome(rep: &Report, i: usize) -> &Outcome {
+        &rep.expects[i].outcome
+    }
+
+    fn failed_with(rep: &Report, i: usize, needle: &str) {
+        match outcome(rep, i) {
+            Outcome::Fail(m) => assert!(m.contains(needle), "`{m}` lacks `{needle}`"),
+            o => panic!("{}: expected failure, got {o:?}", rep.expects[i].source),
+        }
+    }
+
+    #[test]
+    fn always_window_starting_after_the_end_fails() {
+        let rep = run_toy("expect always boiler.temp < 1000 from 30s", 20.0, 100.0, false);
+        failed_with(&rep, 0, "never evaluated");
+    }
+
+    #[test]
+    fn always_window_entirely_after_the_end_fails() {
+        let rep = run_toy(
+            "expect always boiler.temp < 1000 from 25s until 26s",
+            20.0,
+            100.0,
+            false,
+        );
+        failed_with(&rep, 0, "never evaluated");
+    }
+
+    #[test]
+    fn never_window_beyond_the_end_after_a_label_fails() {
+        let src = "when engine.state == brew_done as done:\n\
+                   expect never boiler.temp > 1000 from done+1min";
+        let rep = run_toy(src, 20.0, 10.0, false);
+        failed_with(&rep, 0, "never evaluated");
+        // and a label that never fires says so
+        let rep = run_toy(src, 20.0, 100.0, false);
+        failed_with(&rep, 0, "label `done` never fired");
+    }
+
+    #[test]
+    fn eventually_window_never_opened_fails() {
+        let rep = run_toy("expect eventually boiler.temp > 50 from 30s", 20.0, 5.0, false);
+        failed_with(&rep, 0, "never evaluated");
+    }
+
+    #[test]
+    fn nan_operands_always_fail() {
+        let src = "expect never heater.power > -1000\n\
+                   expect always heater.power > -1000\n\
+                   expect always not (heater.power < -1000)\n\
+                   expect never heater.power != 5\n\
+                   expect at 1s: heater.power != 5\n\
+                   expect eventually heater.power > -1000";
+        let rep = run_toy(src, 3.0, 100.0, true);
+        for i in 0..5 {
+            failed_with(&rep, i, "NaN");
+        }
+        failed_with(&rep, 5, "NaN operand seen");
+        // A defined signal still passes the same shapes.
+        let rep = run_toy(
+            "expect never heater.power > 1000\nexpect always not (heater.power < -1000)",
+            3.0,
+            100.0,
+            false,
+        );
+        assert!(rep.passed(), "{:?}", rep.expects);
+    }
+
+    #[test]
+    fn at_label_minus_offset_sees_the_state_before_the_label() {
+        // `temp` steps 0 -> 100 at 10 s, when `done` fires.
+        let src = "when engine.state == brew_done as done:\n\
+                   expect at done-1s: boiler.temp < 1\n\
+                   expect at done-1s: time > 8.995 and time < 9.005\n\
+                   expect at done: boiler.temp > 99\n\
+                   expect at done+1s: boiler.temp > 99";
+        let rep = run_toy(src, 20.0, 10.0, false);
+        assert!(rep.passed(), "{:?}", rep.expects);
+    }
+
+    #[test]
+    fn until_label_minus_offset_excludes_the_last_second() {
+        let src = "when engine.state == brew_done as done:\n\
+                   expect always boiler.temp < 1 until done-1s\n\
+                   expect always boiler.temp < 1 from 2s until done-0.3s\n\
+                   expect always boiler.temp < 1 until done\n\
+                   expect never boiler.temp > 1 from done-3s until done-1s";
+        // temp steps at 10 s; shift the step 0.5 s earlier than `done` to land inside
+        // (done-1s, done].
+        let sc = parse(src).unwrap();
+        let mut w = Toy {
+            t: 0.0,
+            temp: 0.0,
+            heater: 0.0,
+            state: EngineState::Brewing as u8 as f64,
+        };
+        let mut r = Runner::new(sc, &w).unwrap();
+        for k in 0..=2000 {
+            w.t = k as f64 / 100.0;
+            if w.t >= 9.6 {
+                w.temp = 100.0;
+            }
+            if w.t >= 10.0 {
+                w.state = EngineState::BrewDone as u8 as f64;
+            }
+            r.step(w.t, &mut w).unwrap();
+        }
+        let rep = r.finish(w.t);
+        assert_eq!(*outcome(&rep, 0), Outcome::Pass, "{:?}", rep.expects[0]);
+        assert_eq!(*outcome(&rep, 1), Outcome::Fail("violated at t=9.60s (boiler.temp=100.000)".into()));
+        failed_with(&rep, 2, "violated at t=9.60s");
+        assert_eq!(*outcome(&rep, 3), Outcome::Pass, "{:?}", rep.expects[3]);
+    }
+
+    #[test]
+    fn from_label_minus_offset_looks_back() {
+        // temp is 100 from 10 s; the window starts 2 s before `done` (fires at 15 s).
+        let src = "when time > 15 as done:\n\
+                   expect never boiler.temp > 1 from done-2s\n\
+                   expect eventually boiler.temp > 1 from done-6s by done-4.5s";
+        let sc = parse(src).unwrap();
+        let mut w = Toy {
+            t: 0.0,
+            temp: 0.0,
+            heater: 0.0,
+            state: 0.0,
+        };
+        let mut r = Runner::new(sc, &w).unwrap();
+        for k in 0..=2000 {
+            w.t = k as f64 / 100.0;
+            if w.t >= 10.0 {
+                w.temp = 100.0;
+            }
+            r.step(w.t, &mut w).unwrap();
+        }
+        let rep = r.finish(w.t);
+        failed_with(&rep, 0, "happened at t=13.0");
+        assert_eq!(*outcome(&rep, 1), Outcome::Pass, "{:?}", rep.expects[1]);
+    }
+
+    #[test]
+    fn look_back_beyond_the_buffer_is_rejected() {
+        let sc = parse("when engine.state == brew_done as done:\nexpect at done-3min: boiler.temp < 1")
+            .unwrap();
+        let w = Toy {
+            t: 0.0,
+            temp: 0.0,
+            heater: 0.0,
+            state: 0.0,
+        };
+        let e = Runner::new(sc, &w).err().expect("should be rejected");
+        assert!(format!("{e:#}").contains("looks back"), "{e:#}");
+    }
+
+    #[test]
+    fn long_runs_keep_a_bounded_buffer() {
+        let sc = parse(
+            "when engine.state == brew_done as done:\nexpect always boiler.temp < 1000 until done-1s",
+        )
+        .unwrap();
+        let mut w = Toy {
+            t: 0.0,
+            temp: 0.0,
+            heater: 0.0,
+            state: 0.0,
+        };
+        let mut r = Runner::new(sc, &w).unwrap();
+        for k in 0..60_000 {
+            w.t = k as f64 / 100.0;
+            r.step(w.t, &mut w).unwrap();
+        }
+        assert!(r.samples.len() < 400, "{} samples kept", r.samples.len());
+        assert!(r.finish(w.t).passed());
     }
 }

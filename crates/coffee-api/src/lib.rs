@@ -95,6 +95,13 @@ pub struct Telemetry {
     #[serde(default)]
     pub lamps: [bool; 3],
     pub profile: String,
+    /// Mains cycles the engine was never ticked for since boot (a late control loop); see
+    /// `coffee_io::SensorFrame`. Should stay 0.
+    #[serde(default)]
+    pub missed_cycles: u32,
+    /// Duplicate or backwards sensor frames since boot. Should stay 0.
+    #[serde(default)]
+    pub frame_anomalies: u32,
 }
 
 fn opt(x: f32) -> Option<f32> {
@@ -140,6 +147,8 @@ impl Telemetry {
             standby_in_s: opt(s.standby_in_s),
             lamps: a.lamps,
             profile: profile.name.clone(),
+            missed_cycles: s.missed_cycles,
+            frame_anomalies: s.frame_anomalies,
         }
     }
 
@@ -251,6 +260,14 @@ pub struct GrindAdvice {
 /// the log-ratio to the target tells us how far and which way to move.
 pub fn grind_advice(measured: f32, target: f32) -> GrindAdvice {
     let ratio = measured / target;
+    // A zero, negative or non-finite resistance (a bad stored target, a degenerate shot) gives
+    // no ratio worth advising on: say so rather than print "inf%" or NaN.
+    if !(ratio.is_finite() && ratio > 0.0) {
+        return GrindAdvice {
+            direction: 0.0,
+            text: String::from("No grind advice: the puck resistance could not be compared."),
+        };
+    }
     let r = libm_ln(ratio);
     let text = if r.abs() < 0.08 {
         String::from("Grind is on target.")
@@ -270,8 +287,16 @@ pub fn grind_advice(measured: f32, target: f32) -> GrindAdvice {
 
 fn libm_ln(x: f32) -> f32 {
     // Small no_std natural log (good to ~1e-4 for 0.05..20), avoids a libm dep.
+    // Terminates for every f32: the loops below only see finite positive values (+inf would
+    // divide by e forever, NaN skips both loops and comes out NaN anyway).
+    if x.is_nan() {
+        return f32::NAN;
+    }
     if x <= 0.0 {
         return f32::NEG_INFINITY;
+    }
+    if x == f32::INFINITY {
+        return f32::INFINITY;
     }
     let mut m = x;
     let mut k = 0i32;
@@ -379,6 +404,22 @@ mod tests {
         assert!((libm_ln(0.3) + 1.203_97).abs() < 1e-3);
         assert!(grind_advice(3.0, 4.5).text.contains("finer"));
         assert!(grind_advice(6.0, 4.5).text.contains("coarser"));
+    }
+
+    #[test]
+    fn ln_terminates_for_every_kind_of_f32() {
+        // +inf used to loop forever (`while m > 1.5 { m /= E }`), reached via a zero target
+        assert_eq!(libm_ln(f32::INFINITY), f32::INFINITY);
+        assert!(libm_ln(f32::NAN).is_nan());
+        assert_eq!(libm_ln(0.0), f32::NEG_INFINITY);
+        assert_eq!(libm_ln(-3.0), f32::NEG_INFINITY);
+        assert!((libm_ln(f32::MAX) - 88.722_84).abs() < 0.01);
+        assert!((libm_ln(f32::MIN_POSITIVE) + 87.336_54).abs() < 0.01);
+        assert!(libm_ln(1e-45).is_finite()); // subnormal
+        for (m, t) in [(4.0, 0.0), (4.0, -1.0), (f32::NAN, 4.0), (4.0, f32::INFINITY), (f32::INFINITY, 4.0), (0.0, 4.0)] {
+            let a = grind_advice(m, t);
+            assert!(a.direction.is_finite(), "{m} / {t}: {a:?}");
+        }
     }
 }
 

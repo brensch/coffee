@@ -21,7 +21,24 @@ const LATCHING: u16 = fault::OVER_TEMP
     // cools back towards the board, which would heat it again: latch until cleared
     | fault::PROBE_REVERSED
     // the triac stays shorted: the fault must stay until the machine has been unplugged
-    | fault::PUMP_STUCK_ON;
+    | fault::PUMP_STUCK_ON
+    // the outputs ran unsupervised for a while: someone should look before it heats again
+    | fault::CONTROL_STALL;
+
+/// Latches that guard the heater itself. [`Command::ClearFaults`] clears them only while the
+/// machine is in Standby (heater off): clearing one is then a deliberate off / clear / on, and
+/// each retry is bounded because the energy-balance window keeps its evidence (it slides, and
+/// isn't reset by a clear), so a still-stuck probe re-latches HEATER_INEFFECTIVE after ~25 s of
+/// heat instead of a fresh 2-4 minutes. A shorted SSR re-latches TEMP_RUNAWAY as soon as the
+/// boiler warms with the heater off again.
+const HEATER_LATCHES: u16 = fault::HEATER_INEFFECTIVE | fault::TEMP_RUNAWAY;
+
+/// A gap between frames longer than this (the control loop stalled) is [`fault::CONTROL_STALL`]:
+/// the heater may have sat latched on, unsupervised, for that long.
+pub const MAX_TICK_GAP_S: f32 = 0.5;
+
+/// Samples in the heater energy-balance window (it slides by `heater_ineffective_s / (N - 1)`).
+const HEATER_RING: usize = 25;
 
 /// Requests from the UI / API (front-panel switches arrive in the sensor frame).
 #[derive(Clone, Debug)]
@@ -151,6 +168,10 @@ pub struct Engine {
     pump_sd: SigmaDelta,
     heater_duty: f32,
     heater_duty_avg: Lpf,
+    /// Heater duty over the last few seconds (the falling-under-heat check).
+    heater_duty_fast: Lpf,
+    /// Since when the reading has been falling under near-full heat, water still.
+    falling_under_heat_since: Option<f64>,
     pump_duty: f32,
     flow_cmd: f32,
     target_pressure: f32,
@@ -172,8 +193,21 @@ pub struct Engine {
     power_press_t: Option<f64>,
     /// Last time anything happened, for auto-standby.
     last_activity_t: f64,
-    /// Coolest reading since entering Standby (heater powered while off: TEMP_RUNAWAY).
-    standby_min_c: Option<f32>,
+    /// Coolest reading since the heater lost its permit (Standby, any fault): warming well past
+    /// it means the element is powered anyway (TEMP_RUNAWAY).
+    heater_off_min_c: Option<f32>,
+    /// Whether the heater had a permit on the last tick.
+    heater_permitted: bool,
+    /// The heater bit last sent: what stays latched if the next ticks are missed.
+    last_heater_bit: bool,
+    /// Missed-tick bookkeeping: the previous frame's cycle, the frame answered, and the counters.
+    prev_cycle: Option<u32>,
+    last_out: Option<ActuatorFrame>,
+    missed_cycles: u32,
+    frame_anomalies: u32,
+    /// The water switch ran its `hot_water_max_s`: ignored until it's turned off.
+    water_switch_spent: bool,
+    hot_water_since: f64,
     /// The coffee switch was turned on and the shot waits for Ready (cleared when it starts or
     /// when the switch goes off): the switch never starts a shot on a machine still heating.
     brew_switch_waiting: bool,
@@ -197,13 +231,20 @@ pub struct Engine {
     prev_target: Option<f32>,
 
     // safety windows
-    /// (start time, reading, heater energy) of the current energy-balance window.
-    heater_window: Option<(f64, f32, f64)>,
+    /// (time, reading, heater energy) samples over the last `heater_ineffective_s`, oldest first:
+    /// the energy-balance window slides instead of restarting, so detection takes one window
+    /// (plus a sample step), not up to two.
+    heater_ring: [Option<(f64, f32, f64)>; HEATER_RING],
+    heater_ring_next: f64,
     /// Heater energy actually delivered (J, after fault overrides), and the last time water moved.
     heater_energy_j: f64,
     last_flow_t: f64,
     runaway_since: Option<f64>,
     no_water_since: Option<f64>,
+    /// Water the strokes should have delivered since `no_water_since` (ml).
+    dry_ml: f32,
+    /// Highest (slow) pressure of the current brew / hot-water run, for the mid-shot collapse rule.
+    run_p_peak: f32,
 }
 
 impl Engine {
@@ -249,6 +290,8 @@ impl Engine {
             pump_sd: SigmaDelta::default(),
             heater_duty: 0.0,
             heater_duty_avg: Lpf::default(),
+            heater_duty_fast: Lpf::default(),
+            falling_under_heat_since: None,
             pump_duty: 0.0,
             flow_cmd: 0.0,
             target_pressure: f32::NAN,
@@ -260,7 +303,15 @@ impl Engine {
             pending_standby: false,
             power_press_t: None,
             last_activity_t: 0.0,
-            standby_min_c: None,
+            heater_off_min_c: None,
+            heater_permitted: false,
+            last_heater_bit: false,
+            prev_cycle: None,
+            last_out: None,
+            missed_cycles: 0,
+            frame_anomalies: 0,
+            water_switch_spent: false,
+            hot_water_since: 0.0,
             brew_switch_waiting: false,
             in_band_since: None,
             brew: None,
@@ -274,11 +325,14 @@ impl Engine {
             group_est: None,
             water_est: None,
             prev_target: None,
-            heater_window: None,
+            heater_ring: [None; HEATER_RING],
+            heater_ring_next: 0.0,
             heater_energy_j: 0.0,
             last_flow_t: 0.0,
             runaway_since: None,
             no_water_since: None,
+            dry_ml: 0.0,
+            run_p_peak: 0.0,
         }
     }
 
@@ -315,6 +369,14 @@ impl Engine {
                 if !matches!(self.state, EngineState::Heating | EngineState::Ready) {
                     return Err("can only flush while idle");
                 }
+                if !secs.is_finite() {
+                    return Err("flush time must be a number of seconds");
+                }
+                // One at a time: a second flush (or one after a start request) before the tick
+                // would park the flush profile as the "user's" profile, for good.
+                if self.pending_start || self.restore_profile.is_some() || self.brew.is_some() {
+                    return Err("a flush or shot is already starting");
+                }
                 let flush = Profile::flush(secs.clamp(1.0, 120.0));
                 self.restore_profile = Some(core::mem::replace(&mut self.profile, flush));
                 self.pending_start = true;
@@ -325,7 +387,11 @@ impl Engine {
                 if self.brew.is_some() {
                     return Err("cannot change profile while brewing");
                 }
-                self.profile = p;
+                match self.restore_profile.as_mut() {
+                    // a flush is about to start on its temporary profile: this is what comes back after
+                    Some(user) => *user = p,
+                    None => self.profile = p,
+                }
             }
             Command::SetBrewTemp(t) => {
                 if !(80.0..=105.0).contains(&t) {
@@ -333,6 +399,9 @@ impl Engine {
                 }
                 self.cfg.brew_temp_c = t;
                 self.profile.temperature_c = None;
+                if let Some(user) = self.restore_profile.as_mut() {
+                    user.temperature_c = None;
+                }
             }
             Command::SetSteamTemp(t) => {
                 if !(110.0..=142.0).contains(&t) {
@@ -350,10 +419,16 @@ impl Engine {
             Command::ClearFaults => {
                 // The heater and runaway windows keep running: clearing must not reset the
                 // evidence, or a client clearing faults on a timer would stop them ever latching.
-                self.faults &= !LATCHING;
+                // The heater's own latches clear only in Standby (see HEATER_LATCHES).
+                let held = if self.awake { self.faults & HEATER_LATCHES } else { 0 };
+                self.faults &= !(LATCHING & !held);
                 self.no_water_since = None;
+                self.dry_ml = 0.0;
                 // the user has looked at it (e.g. a machine switched off hot and restarted once cooled)
                 self.zero_implausible = false;
+                if held != 0 {
+                    return Err("heater faults clear only in standby: turn the machine off, clear, then on again");
+                }
             }
         }
         Ok(())
@@ -375,7 +450,8 @@ impl Engine {
 
     fn setpoint(&self) -> f32 {
         match self.state {
-            EngineState::Steam => self.cfg.steam_temp_c,
+            // never at or past the stock steam thermostat's low end (see SafetyConfig)
+            EngineState::Steam => self.cfg.steam_temp_c.min(self.cfg.safety.steam_body_max_c),
             EngineState::HotWater => self.cfg.hot_water_temp_c,
             _ => self.brew_setpoint(),
         }
@@ -435,14 +511,80 @@ impl Engine {
     /// Advance one mains cycle. `s` describes the cycle that just ended; the
     /// returned frame is applied by the hardware to the next cycle.
     pub fn tick(&mut self, s: &SensorFrame) -> ActuatorFrame {
-        let dt = self.dt();
-        self.t = s.t_us as f64 * 1e-6;
+        // ---- frame timing (the missed-tick contract, see `coffee_io::SensorFrame`) ----
+        // `cycles`: mains cycles since the previous frame, i.e. how many cycles the previous
+        // decision was applied for. 1 normally; more when the control loop ran late.
+        let period = self.dt();
+        let mut cycles = 1u32;
+        let mut stalled = false;
+        if let Some(prev) = self.prev_cycle {
+            let gap = s.cycle.wrapping_sub(prev);
+            if gap == 0 {
+                // the same cycle again: it has been answered; answering twice would count its
+                // stroke, heat and time twice
+                self.frame_anomalies = self.frame_anomalies.saturating_add(1);
+                if let Some(mut a) = self.last_out {
+                    a.status.frame_anomalies = self.frame_anomalies;
+                    return a;
+                }
+            } else if gap > i32::MAX as u32 {
+                // backwards: the frame source restarted or is confused. Nothing about the gap is
+                // known; take it as one cycle and stop until someone looks.
+                self.frame_anomalies = self.frame_anomalies.saturating_add(1);
+                stalled = true;
+            } else {
+                cycles = gap;
+            }
+        }
+        let missed = cycles - 1;
+        self.missed_cycles = self.missed_cycles.saturating_add(missed);
+        let dt_gap = cycles as f32 * period;
+        if dt_gap > MAX_TICK_GAP_S {
+            stalled = true;
+        }
+        // Engine time: the frame's crystal time, never backwards. (A frame whose clock went
+        // backwards advances by its cycle count instead, so every timer keeps running.)
+        let t_frame = s.t_us as f64 * 1e-6;
+        self.t = match self.prev_cycle {
+            None => t_frame,
+            Some(_) if t_frame > self.t => t_frame,
+            Some(_) => self.t + cycles as f64 * period as f64,
+        };
+        self.prev_cycle = Some(s.cycle);
         self.boot_t.get_or_insert(self.t);
+        // The last outputs stayed latched over the missed cycles: their heat counts, their strokes
+        // count (update_flow takes the whole gap), the pump was stroking until just now.
+        if missed > 0 {
+            let extra_s = missed as f32 * period;
+            let on = if self.last_heater_bit { 1.0 } else { 0.0 };
+            self.heater_energy_j += (on * self.cfg.heater_power_w * extra_s) as f64;
+            self.heater_duty_avg.update(on, extra_s, 20.0);
+            self.heater_duty_fast.update(on, extra_s, 3.0);
+            if self.pump_on {
+                self.last_stroke_t = self.t - period as f64;
+            }
+            // Nobody polled the sensors while the loop was stalled: their silence over the gap is
+            // the loop's (CONTROL_STALL), not evidence against the thermocouple or cold junction.
+            let extra = extra_s as f64;
+            if let Some(at) = self.tc_last_t.as_mut() {
+                *at = (*at + extra).min(self.t);
+            }
+            if let Some((_, at)) = self.cj.as_mut() {
+                *at = (*at + extra).min(self.t);
+            }
+        }
+        if stalled {
+            self.set_fault(fault::CONTROL_STALL, true);
+        }
+        // Filters, PIDs and models integrate over the real elapsed time (capped: past a second
+        // the engine is faulted and only the explicit model integrators could misbehave).
+        let dt = dt_gap.min(1.0);
 
         self.update_temperature(s);
         let p = self.update_pressure(s.pressure_mv, dt);
         self.update_weight(s, dt);
-        self.update_flow(p, dt);
+        // the volume counts every stroke of the gap, uncapped
+        self.update_flow(p, dt_gap);
 
         let inputs = s.inputs;
         if !self.inputs_seen {
@@ -453,7 +595,7 @@ impl Engine {
         let falling = !inputs & self.prev_inputs;
         self.prev_inputs = inputs;
 
-        self.safety_checks(p);
+        self.safety_checks(p, dt_gap);
         // v50: the controller is always on; the power switch, the API and the idle timeout decide
         // whether the machine is. A switch that wakes it does only that (no cold shot).
         let woke = self.power(inputs, rising, falling);
@@ -462,6 +604,7 @@ impl Engine {
         } else {
             self.standby_state();
         }
+        self.restore_user_profile();
         if let Some((until, _)) = self.settle {
             if self.t <= until {
                 let w = self.cup_weight();
@@ -492,12 +635,15 @@ impl Engine {
         // The heater's only way out: a permit (no fault, awake, a valid temperature) or no heat.
         // Burst firing: whole cycles, by sigma-delta.
         let permit = heat::permit(self.faults, self.awake, self.temp_valid());
+        self.heater_permitted = permit.is_some();
         let (heater, delivered) = self.heater.fire(permit, self.heater_duty);
         self.heater_duty = delivered;
+        self.last_heater_bit = heater;
         // What the heater really does (after the fault override): the duty average and the
         // energy balance must not count heat that was requested but never delivered.
-        self.heater_duty_avg.update(self.heater_duty, dt, 20.0);
-        self.heater_energy_j += (self.heater_duty * self.cfg.heater_power_w * dt) as f64;
+        self.heater_duty_avg.update(self.heater_duty, period, 20.0);
+        self.heater_duty_fast.update(self.heater_duty, period, 3.0);
+        self.heater_energy_j += (self.heater_duty * self.cfg.heater_power_w * period) as f64;
         if self.flow_est >= 0.3 || self.pump_duty > 0.0 {
             self.last_flow_t = self.t;
         }
@@ -513,7 +659,7 @@ impl Engine {
         self.valve_on = valve;
 
         let status = self.status(p);
-        ActuatorFrame {
+        let out = ActuatorFrame {
             cycle: s.cycle,
             heater,
             pump: self.pump_on,
@@ -521,6 +667,19 @@ impl Engine {
             // the front-panel lamps the board drives this cycle, on the sensor frame's crystal clock
             lamps: coffee_io::panel_leds(status.state, status.faults, status.temp_c, status.setpoint_c, s.t_us / 1000),
             status,
+        };
+        self.last_out = Some(out);
+        out
+    }
+
+    /// Wherever a pending flush is dropped before it starts (a fault, a switch, standby) or a
+    /// flush ends, the user's profile comes back: whenever no brew runs and none is pending, the
+    /// temporary flush profile must not be the active one.
+    fn restore_user_profile(&mut self) {
+        if self.brew.is_none() && !self.pending_start {
+            if let Some(p) = self.restore_profile.take() {
+                self.profile = p;
+            }
         }
     }
 
@@ -599,6 +758,8 @@ impl Engine {
                     self.set_fault(fault::TEMP_IMPLAUSIBLE, true);
                     self.temp.reset();
                     self.rejected_since = None;
+                    // the reading re-seeds: its step is not the boiler warming
+                    self.heater_off_min_c = None;
                 } else {
                     return;
                 }
@@ -756,7 +917,8 @@ impl Engine {
         Some(w - tare)
     }
 
-    fn safety_checks(&mut self, p: f32) {
+    /// `dt`: time since the previous frame (one cycle, or the whole gap after missed ticks).
+    fn safety_checks(&mut self, p: f32, dt: f32) {
         let now = self.t;
         let sc = self.cfg.safety.clone();
 
@@ -766,18 +928,19 @@ impl Engine {
                 self.set_fault(fault::OVER_TEMP, true);
             }
 
-            // Standby: the heater is commanded off, so the boiler can only cool. Warming well past
-            // the coolest reading since means the element is powered anyway (the heater SSR failed
-            // shorted): software can't stop that. The fault shows (power lamp, UI); the steam
-            // thermostat caps the boiler until the machine is unplugged (or its smart plug turned off).
-            if self.state == EngineState::Standby {
-                let min = self.standby_min_c.map_or(temp, |m| m.min(temp));
-                self.standby_min_c = Some(min);
+            // Heater without a permit (Standby, or any fault, asleep or awake): it is commanded off,
+            // so the boiler can only cool. Warming well past the coolest reading since means the
+            // element is powered anyway (the heater SSR failed shorted): software can't stop that.
+            // The fault shows (power lamp, UI); the steam thermostat caps the boiler until the
+            // machine is unplugged (or its smart plug turned off).
+            if !self.heater_permitted {
+                let min = self.heater_off_min_c.map_or(temp, |m| m.min(temp));
+                self.heater_off_min_c = Some(min);
                 if temp - min > self.cfg.power.standby_rise_c {
                     self.set_fault(fault::TEMP_RUNAWAY, true);
                 }
             } else {
-                self.standby_min_c = None;
+                self.heater_off_min_c = None;
             }
 
             // Heater ineffective, as an energy balance: over each window, the heat actually
@@ -790,20 +953,48 @@ impl Engine {
             // and nothing is checked. Disarmed while water moves and for 90 s after (fresh cold
             // water absorbs heat unseen by the probe on the body), and in steam mode (steaming
             // holds the boiler flat at full power; the steam thermostat bounds that mode).
+            //
+            // The window slides: a sample every `heater_ineffective_s / (N - 1)`, and each new
+            // sample is judged against the one a whole window older. So a fault is seen one
+            // window (plus a step) after it starts, never two, and a ClearFaults doesn't buy a
+            // fresh window: the evidence from before the clear still counts.
             let armed = self.state != EngineState::Steam && now - self.last_flow_t > 90.0;
             if armed {
-                let (t0, temp0, e0) = *self.heater_window.get_or_insert((now, temp, self.heater_energy_j));
-                let w = now - t0;
-                if w >= sc.heater_ineffective_s as f64 {
-                    let net = (self.heater_energy_j - e0) - sc.heater_check_loss_max_w as f64 * w;
-                    let expected = (net / sc.heater_check_c_max_j_k as f64) as f32;
-                    if expected >= 1.5 && temp - temp0 < 0.5 * expected - 0.5 {
-                        self.set_fault(fault::HEATER_INEFFECTIVE, true);
+                if now >= self.heater_ring_next {
+                    let step = sc.heater_ineffective_s as f64 / (HEATER_RING - 1) as f64;
+                    self.heater_ring_next = now + step;
+                    self.heater_ring.copy_within(1.., 0);
+                    self.heater_ring[HEATER_RING - 1] = Some((now, temp, self.heater_energy_j));
+                    // full once the oldest sample is a window old
+                    if let Some((t0, temp0, e0)) = self.heater_ring[0] {
+                        let w = now - t0;
+                        let net = (self.heater_energy_j - e0) - sc.heater_check_loss_max_w as f64 * w;
+                        let expected = (net / sc.heater_check_c_max_j_k as f64) as f32;
+                        if expected >= 1.5 && temp - temp0 < 0.5 * expected - 0.5 {
+                            self.set_fault(fault::HEATER_INEFFECTIVE, true);
+                        }
                     }
-                    self.heater_window = Some((now, temp, self.heater_energy_j));
                 }
             } else {
-                self.heater_window = None;
+                self.heater_ring = [None; HEATER_RING];
+                self.heater_ring_next = now;
+            }
+
+            // Falling under heat: the fast case of the above. Near-full heat into a still boiler
+            // (no water moving for 90 s, not steaming) can only warm it, about +1 C/s at full
+            // power. A reading falling at 0.5 C/s for 3 s is the probe leaving the boiler (it
+            // cools toward the air in the case at ~2-3 C/s) or reading something else: caught in
+            // seconds, before the steam thermostat opens, not a window later.
+            let falling = armed
+                && self.heater_duty_fast.get() > 0.7
+                && self.temp_rate.get() < -sc.falling_under_heat_c_s;
+            if falling {
+                let since = *self.falling_under_heat_since.get_or_insert(now);
+                if now - since > sc.falling_under_heat_s as f64 {
+                    self.set_fault(fault::HEATER_INEFFECTIVE, true);
+                }
+            } else {
+                self.falling_under_heat_since = None;
             }
 
             // Runaway: heater off, far above setpoint and still climbing.
@@ -836,18 +1027,43 @@ impl Engine {
 
         self.pump_stuck_check(sc.clone());
 
-        // Pump running hard, nothing coming back: empty tank / lost prime.
-        // Any meaningful pump demand should produce *some* back-pressure: even a
-        // flush with no portafilter builds ~0.3 bar across the shower screen.
-        let pumping = matches!(self.state, EngineState::Brewing | EngineState::HotWater)
-            && self.pump_duty > 0.3;
-        if pumping && p < sc.no_water_bar {
-            let since = *self.no_water_since.get_or_insert(now);
-            if now - since > sc.no_water_s as f64 {
+        self.no_water_check(&sc, p, dt);
+    }
+
+    /// NO_WATER: the pump strokes, nothing comes back (empty tank, lost prime). Keyed on the
+    /// strokes rather than the commanded duty, so it works at any duty (a slow flow phase, hot
+    /// water at low duty) and whenever the tank runs dry, also mid-shot after pressure had built:
+    /// stroking at a rate that delivers at least 0.5 ml/s by the pump curve, with the (slow)
+    /// pressure under `no_water_bar`, for `no_water_s` and `no_water_ml` of would-be delivery.
+    /// Water moving makes back-pressure: an empty basket ~0.3 bar at 6 ml/s, the wand ~0.6 bar
+    /// per ml/s; what runs near 0 bar for a while is a slow fill of the group headspace and a dry
+    /// puck, which the volume allowance covers.
+    fn no_water_check(&mut self, sc: &crate::config::SafetyConfig, p: f32, dt: f32) {
+        let p = self.pressure_slow.value.unwrap_or(p);
+        let running = match self.state {
+            EngineState::Brewing => self.valve_open(),
+            EngineState::HotWater => true,
+            _ => false,
+        };
+        self.run_p_peak = if running { self.run_p_peak.max(p) } else { 0.0 };
+        // a run that has built pressure and lost it: the collapse threshold (see SafetyConfig)
+        let floor = if self.run_p_peak >= sc.no_water_collapse_from_bar { sc.no_water_collapse_bar } else { sc.no_water_bar };
+        let curve = pump::max_flow_ml_s(&self.cfg.pump, p);
+        let stroking = self.stroke_frac.value.unwrap_or(0.0) * curve >= 0.5;
+        if running && stroking && p < floor {
+            let since = *self.no_water_since.get_or_insert(self.t);
+            if self.pump_on {
+                // the strokes of the cycle(s) just ended
+                self.dry_ml += curve * dt;
+            }
+            // collapsing mid-run, the puck was already full: no fill allowance
+            let allowance = if floor == sc.no_water_bar { sc.no_water_ml } else { 0.0 };
+            if self.t - since > sc.no_water_s as f64 && self.dry_ml >= allowance {
                 self.set_fault(fault::NO_WATER, true);
             }
         } else {
             self.no_water_since = None;
+            self.dry_ml = 0.0;
         }
     }
 
@@ -950,6 +1166,9 @@ impl Engine {
         if inputs & input::BREW == 0 {
             self.brew_switch_waiting = false;
         }
+        if inputs & input::WATER == 0 {
+            self.water_switch_spent = false;
+        }
         // The coffee switch never starts a shot on a boiler still warming up: turned on while
         // heating, it waits for Ready (the coffee lamp blinks meanwhile). A boiler that is too hot
         // (after steaming) is another matter: running water through is how a Gaggia cools back
@@ -980,8 +1199,9 @@ impl Engine {
             EngineState::Heating | EngineState::Ready => {
                 if inputs & input::STEAM != 0 {
                     self.state = EngineState::Steam;
-                } else if inputs & input::WATER != 0 {
+                } else if inputs & input::WATER != 0 && !self.water_switch_spent {
                     self.state = EngineState::HotWater;
+                    self.hot_water_since = self.t;
                 } else if start_req {
                     self.start_brew(switch_start, p);
                     self.brew_switch_waiting = false;
@@ -1037,7 +1257,13 @@ impl Engine {
                 }
             }
             EngineState::HotWater => {
-                if inputs & input::WATER == 0 {
+                // bounded: a water switch left on stops after hot_water_max_s, and must be turned
+                // off and on again for more
+                let timed_out = self.t - self.hot_water_since >= self.cfg.hot_water_max_s as f64;
+                if timed_out {
+                    self.water_switch_spent = true;
+                }
+                if inputs & input::WATER == 0 || timed_out {
                     self.state = EngineState::Heating;
                     self.in_band_since = None;
                 }
@@ -1099,9 +1325,16 @@ impl Engine {
         false
     }
 
-    /// A shot, flush or hot water running: never idle.
+    /// A shot, flush or hot water running, or a shot's yield still settling: never idle. A
+    /// BrewDone held by a brew switch left on is idle once the yield has settled, so a forgotten
+    /// switch doesn't hold the boiler at brew temperature forever. (Hot water is bounded by
+    /// `hot_water_max_s`, a shot by `safety.max_brew_s`.)
     fn busy(&self) -> bool {
-        matches!(self.state, EngineState::Brewing | EngineState::BrewDone | EngineState::HotWater)
+        match self.state {
+            EngineState::Brewing | EngineState::HotWater => true,
+            EngineState::BrewDone => self.settle.is_some(),
+            _ => false,
+        }
     }
 
     fn enter_standby(&mut self) {
@@ -1244,6 +1477,12 @@ impl Engine {
     }
 
     fn control(&mut self, p: f32, dt: f32) {
+        /// Saturation pressure of water, bar gauge (Antoine, 99..374 C; ~4 % low near 140 C,
+        /// which only moves the steam boost threshold).
+        fn p_sat_gauge(t_c: f32) -> f32 {
+            let mmhg = libm::powf(10.0, 8.14019 - 1810.94 / (244.485 + t_c));
+            (mmhg * 0.001_333_22 - 1.013_25).max(0.0)
+        }
         // ---- temperature ----
         if !self.awake {
             self.heater_duty = 0.0;
@@ -1262,6 +1501,16 @@ impl Engine {
                 gains.kp *= self.cfg.flow_kp_scale;
             }
             self.heater_duty = self.temp_pid.update_split(&gains, sp, self.body_temp(), self.temp.get(), ff, dt);
+            // Steam under load: the probe is on the body, which an open wand barely moves while
+            // the water under it cools (the body-to-water gap carries the latent heat). The
+            // pressure is the water's own temperature: sagging well under saturation at the
+            // setpoint means a load, so heat flat out until the body reaches the setpoint.
+            if self.state == EngineState::Steam
+                && p_sat_gauge(sp) - p > self.cfg.safety.steam_boost_sag_bar
+                && self.body_temp() < sp + 0.5
+            {
+                self.heater_duty = 1.0;
+            }
         } else {
             self.heater_duty = 0.0;
             self.temp_pid.reset();
@@ -1324,8 +1573,11 @@ impl Engine {
                 let t = (self.t - b.phase_start_t) as f32;
                 let sp = phase.setpoint(b.phase_start_value, t);
                 let gains = self.cfg.pressure_pid.clone();
+                // never aim at (or over) the over-pressure trip, whatever the profile says
+                let p_cap = (self.cfg.safety.max_pressure_bar - 0.5).max(0.0);
                 let cmd = match phase.target {
                     Target::Pressure(_) => {
+                        let sp = sp.min(p_cap);
                         self.target_pressure = sp;
                         let rate = match self.prev_target {
                             Some(prev) if dt > 0.0 => ((sp - prev) / dt).max(0.0),
@@ -1345,7 +1597,7 @@ impl Engine {
                         self.target_flow = sp;
                         match phase.limit {
                             Some(pmax) => {
-                                let lim = self.pressure_pid.update(&gains, pmax, p, 0.0, dt);
+                                let lim = self.pressure_pid.update(&gains, pmax.min(p_cap), p, 0.0, dt);
                                 let cmd = sp.min(lim);
                                 self.pressure_pid.integral -= lim - cmd;
                                 cmd
@@ -1422,6 +1674,8 @@ impl Engine {
             } else {
                 f32::NAN
             },
+            missed_cycles: self.missed_cycles,
+            frame_anomalies: self.frame_anomalies,
         }
     }
 }
@@ -2006,5 +2260,406 @@ mod tests {
         e.command(Command::Standby).unwrap();
         let a = run_for(&mut e, &cfg, &mut k, 0.5, 25.0, 0);
         assert_off(&a, "API standby");
+    }
+    // ---------------------------------------------------------------- audit fixes (v50 review)
+
+    /// Awake and Ready at brew temperature, idle timeout 5 min.
+    fn ready_engine(profile: Profile) -> (Engine, EngineConfig, u32) {
+        let mut cfg = EngineConfig { ready_requires_heat_soak: false, ..Default::default() };
+        cfg.power.auto_standby_min = 5.0;
+        let mut e = awake(cfg.clone(), profile);
+        let mut k = 0;
+        let a = run_for(&mut e, &cfg, &mut k, 20.0, cfg.brew_temp_c, 0);
+        assert_eq!(a.status.state, EngineState::Ready);
+        (e, cfg, k)
+    }
+
+    fn tick_at(e: &mut Engine, cfg: &EngineConfig, k: &mut u32, secs: f32, temp: f32, bar: f32, inputs: u8) -> ActuatorFrame {
+        let mut a = ActuatorFrame::default();
+        for _ in 0..((secs * cfg.mains_hz) as u32).max(1) {
+            a = e.tick(&frame(cfg, *k, temp, bar, inputs));
+            *k += 1;
+        }
+        a
+    }
+
+    #[test]
+    fn brew_switch_left_on_still_times_out_to_standby() {
+        // A switch-started shot holds BrewDone while the switch stays on. That used to count as
+        // busy forever: the boiler held brew temperature with nobody there.
+        let mut pr = Profile::classic_9bar();
+        pr.stop.max_time_s = Some(8.0);
+        pr.stop.weight_g = None;
+        let (mut e, cfg, mut k) = ready_engine(pr);
+        let a = tick_at(&mut e, &cfg, &mut k, 2.0, cfg.brew_temp_c, 1.0, input::BREW);
+        assert_eq!(a.status.state, EngineState::Brewing);
+        let a = tick_at(&mut e, &cfg, &mut k, 10.0, cfg.brew_temp_c, 1.0, input::BREW);
+        assert_eq!(a.status.state, EngineState::BrewDone);
+        // the yield settles, then the idle countdown runs
+        let a = tick_at(&mut e, &cfg, &mut k, cfg.yield_settle_s + 1.0, cfg.brew_temp_c, 0.0, input::BREW);
+        assert!(a.status.standby_in_s.is_finite(), "no countdown after the yield settled");
+        let a = tick_at(&mut e, &cfg, &mut k, 300.0, cfg.brew_temp_c, 0.0, input::BREW);
+        assert_eq!(a.status.state, EngineState::Standby, "brew switch left on held the machine awake");
+        assert!(!a.heater && !a.pump && !a.valve);
+        // still on: stays asleep, no shot; off again: still asleep
+        let a = tick_at(&mut e, &cfg, &mut k, 30.0, cfg.brew_temp_c, 0.0, input::BREW);
+        assert_off(&a, "switch still on after the timeout");
+        let a = tick_at(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c, 0.0, 0);
+        assert_off(&a, "switch turned off in standby");
+        // and turned on again it wakes the machine without pulling a shot
+        let a = tick_at(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c, 0.0, input::BREW);
+        assert!(!a.pump && !a.valve && a.status.state != EngineState::Standby);
+    }
+
+    #[test]
+    fn flush_never_leaves_the_flush_profile_active() {
+        let user = Profile::classic_9bar().name;
+        // two flushes before a tick: the second is refused, the user's profile comes back
+        let (mut e, cfg, mut k) = ready_engine(Profile::classic_9bar());
+        e.command(Command::Flush(2.0)).unwrap();
+        assert!(e.command(Command::Flush(2.0)).is_err());
+        assert!(e.command(Command::Flush(f32::NAN)).is_err());
+        tick_at(&mut e, &cfg, &mut k, 6.0, cfg.brew_temp_c, 0.5, 0);
+        assert_ne!(e.state(), EngineState::Brewing);
+        assert_eq!(e.profile.name, user);
+        // a flush dropped before it starts: steam switch, fault, standby
+        for case in 0..3 {
+            let (mut e, cfg, mut k) = ready_engine(Profile::classic_9bar());
+            e.command(Command::Flush(2.0)).unwrap();
+            match case {
+                0 => {
+                    tick_at(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c, 0.0, input::STEAM);
+                }
+                1 => {
+                    e.faults |= fault::NO_WATER;
+                    tick_at(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c, 0.0, 0);
+                }
+                _ => {
+                    e.command(Command::Standby).unwrap();
+                    tick_at(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c, 0.0, 0);
+                }
+            }
+            assert_ne!(e.state(), EngineState::Brewing, "case {case}");
+            assert_eq!(e.profile.name, user, "case {case}: flush profile left active");
+        }
+        // a fault during a running flush
+        let (mut e, cfg, mut k) = ready_engine(Profile::classic_9bar());
+        e.command(Command::Flush(5.0)).unwrap();
+        tick_at(&mut e, &cfg, &mut k, 1.0, cfg.brew_temp_c, 0.5, 0);
+        assert_eq!(e.state(), EngineState::Brewing);
+        e.faults |= fault::NO_WATER;
+        tick_at(&mut e, &cfg, &mut k, 0.5, cfg.brew_temp_c, 0.5, 0);
+        assert_eq!(e.profile.name, user, "fault mid-flush left the flush profile active");
+        // a profile chosen while a flush is pending is the one that comes back
+        let (mut e, cfg, mut k) = ready_engine(Profile::classic_9bar());
+        e.command(Command::Flush(2.0)).unwrap();
+        let mut other = Profile::classic_9bar();
+        other.name = "other".into();
+        e.command(Command::SetProfile(other)).unwrap();
+        assert_eq!(e.profile.name, Profile::FLUSH_NAME);
+        tick_at(&mut e, &cfg, &mut k, 6.0, cfg.brew_temp_c, 0.5, 0);
+        assert_eq!(e.profile.name, "other");
+    }
+
+    #[test]
+    fn dry_pump_is_caught_at_low_duty_and_mid_shot() {
+        // hot water at 0.2 duty into an empty tank: the old check ignored any duty under 0.3
+        let mut cfg = EngineConfig { hot_water_pump_duty: 0.2, ..Default::default() };
+        cfg.power.auto_standby_min = 30.0;
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 93.0, 0.0, 0);
+        let mut caught = None;
+        for i in 0..(40 * 60) {
+            let a = e.tick(&frame(&cfg, k, 93.0, 0.0, input::WATER));
+            k += 1;
+            if a.status.faults & fault::NO_WATER != 0 {
+                caught = Some(i as f32 / 60.0);
+                break;
+            }
+        }
+        let t = caught.expect("dry pump at 0.2 duty not caught");
+        assert!(t > cfg.safety.no_water_s, "{t}");
+        // the same at the wand's real back-pressure (~0.6 bar per ml/s): no alarm
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 93.0, 0.0, 0);
+        let a = tick_at(&mut e, &cfg, &mut k, 60.0, 93.0, 1.2, input::WATER);
+        assert_eq!(a.status.faults & fault::NO_WATER, 0);
+        // mid-shot: 9 bar built, then the tank runs dry and the line pressure collapses
+        let mut pr = Profile::classic_9bar();
+        pr.phases.drain(..3);
+        pr.phases[0].limit = None;
+        pr.stop.weight_g = None;
+        let (mut e, cfg, mut k) = ready_engine(pr);
+        e.command(Command::StartBrew).unwrap();
+        let a = tick_at(&mut e, &cfg, &mut k, 15.0, cfg.brew_temp_c, 8.5, 0);
+        assert_eq!(a.status.state, EngineState::Brewing);
+        let a = tick_at(&mut e, &cfg, &mut k, 9.0, cfg.brew_temp_c, 0.0, 0);
+        assert_ne!(a.status.faults & fault::NO_WATER, 0, "tank ran dry mid-shot, not caught");
+        assert!(!a.pump && !a.valve);
+    }
+
+    #[test]
+    fn slow_fill_at_low_pressure_is_not_dry() {
+        // a 1.5 ml/s fill into a dry puck runs near 0 bar for ~20 s (headspace + absorption):
+        // under the volume allowance, so no alarm
+        let mut pr = Profile::classic_9bar();
+        pr.phases[0].target = Target::Flow(1.5);
+        pr.phases[0].exit = alloc::vec![crate::profile::Exit::TimeS(20.0)];
+        let (mut e, cfg, mut k) = ready_engine(pr);
+        e.command(Command::StartBrew).unwrap();
+        let a = tick_at(&mut e, &cfg, &mut k, 20.0, cfg.brew_temp_c, 0.05, 0);
+        assert_eq!(a.status.faults, 0);
+        assert_eq!(a.status.state, EngineState::Brewing);
+    }
+
+    #[test]
+    fn hot_water_stops_by_itself() {
+        let mut cfg = EngineConfig { hot_water_max_s: 10.0, ..Default::default() };
+        cfg.power.auto_standby_min = 30.0;
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 93.0, 0.0, 0);
+        let a = tick_at(&mut e, &cfg, &mut k, 9.0, 93.0, 0.5, input::WATER);
+        assert_eq!(a.status.state, EngineState::HotWater);
+        let a = tick_at(&mut e, &cfg, &mut k, 1.5, 93.0, 0.5, input::WATER);
+        assert_ne!(a.status.state, EngineState::HotWater, "hot water ran past hot_water_max_s");
+        // switch still on: stays off
+        let mut strokes = 0;
+        for _ in 0..600 {
+            let a = e.tick(&frame(&cfg, k, 93.0, 0.5, input::WATER));
+            k += 1;
+            strokes += a.pump as u32;
+            assert_ne!(a.status.state, EngineState::HotWater);
+        }
+        assert_eq!(strokes, 0);
+        // off and on again: more water
+        tick_at(&mut e, &cfg, &mut k, 0.5, 93.0, 0.5, 0);
+        let a = tick_at(&mut e, &cfg, &mut k, 1.0, 93.0, 0.5, input::WATER);
+        assert_eq!(a.status.state, EngineState::HotWater);
+    }
+
+    #[test]
+    fn heater_ineffective_clears_only_in_standby_and_relatches_fast() {
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let hz = cfg.mains_hz as u32;
+        let mut k = 0;
+        // the reading frozen 4 C under setpoint (probe out of its seat)
+        while e.faults & fault::HEATER_INEFFECTIVE == 0 {
+            e.tick(&frame(&cfg, k, 89.0, 0.0, 0));
+            k += 1;
+            assert!(k < 400 * hz, "never latched");
+        }
+        // awake: refused, the latch stays
+        assert!(e.command(Command::ClearFaults).is_err());
+        e.tick(&frame(&cfg, k, 89.0, 0.0, 0));
+        k += 1;
+        assert_ne!(e.faults & fault::HEATER_INEFFECTIVE, 0);
+        // off, clear, on: allowed; the still-stuck probe latches again well inside one window
+        e.command(Command::Standby).unwrap();
+        tick_at(&mut e, &cfg, &mut k, 1.0, 89.0, 0.0, 0);
+        e.command(Command::ClearFaults).unwrap();
+        e.command(Command::Wake).unwrap();
+        let a = tick_at(&mut e, &cfg, &mut k, 1.0, 89.0, 0.0, 0);
+        assert_eq!(a.status.state, EngineState::Heating);
+        let woke = k;
+        while e.faults & fault::HEATER_INEFFECTIVE == 0 {
+            e.tick(&frame(&cfg, k, 89.0, 0.0, 0));
+            k += 1;
+            assert!(k - woke < 400 * hz, "never latched again");
+        }
+        let secs = (k - woke) / hz;
+        assert!(secs < cfg.safety.heater_ineffective_s as u32 / 2, "relatched after {secs} s");
+    }
+
+    #[test]
+    fn heater_check_window_slides() {
+        // the fault starts mid-way through what used to be a fixed window: seen one window
+        // later (plus a sample step), not at the end of the next fixed window
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let hz = cfg.mains_hz as u32;
+        let mut k = 0;
+        // 90 s arming, then healthy at setpoint (little heat) until just after where a fixed
+        // window armed at 90 s would have restarted (210 s)
+        let mut temp = 30.0f32;
+        for _ in 0..(212 * hz) {
+            temp = (temp + 1.0 / hz as f32).min(cfg.brew_temp_c);
+            e.tick(&frame(&cfg, k, temp, 0.0, 0));
+            k += 1;
+        }
+        assert_eq!(e.faults, 0);
+        // probe falls out: the reading sticks 4 C low, the PID heats on
+        let stuck_at = k;
+        while e.faults & fault::HEATER_INEFFECTIVE == 0 {
+            e.tick(&frame(&cfg, k, cfg.brew_temp_c - 4.0, 0.0, 0));
+            k += 1;
+            assert!(k - stuck_at < 400 * hz);
+        }
+        let secs = (k - stuck_at) as f32 / hz as f32;
+        // a fixed window restarted at 210 s would only judge at 330 s (118 s in)
+        assert!(secs < 0.75 * cfg.safety.heater_ineffective_s, "caught after {secs} s");
+    }
+
+    #[test]
+    fn warming_with_the_heater_off_after_a_fault_is_a_runaway() {
+        // the heater SSR shorted while the machine sits in a fault, awake: the old check ran in
+        // Standby only
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 5.0, 93.0, 0.0, 0);
+        e.faults |= fault::NO_WATER;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 93.0, 0.0, 0);
+        assert_eq!(e.state(), EngineState::Fault);
+        let mut t = 93.0;
+        // 13 C in a minute: under the steady-state runaway margin, over the heater-off rise
+        for _ in 0..52 {
+            t += 0.25;
+            tick_at(&mut e, &cfg, &mut k, 1.0, t, 0.0, 0);
+        }
+        assert_ne!(e.faults & fault::TEMP_RUNAWAY, 0, "13 C rise with the heater off not flagged");
+    }
+
+    #[test]
+    fn profile_pressure_is_held_under_the_trip() {
+        let mut pr = Profile::classic_9bar();
+        pr.phases = alloc::vec![crate::profile::Phase {
+            name: "max".into(),
+            target: Target::Pressure(11.0),
+            transition: Default::default(),
+            limit: None,
+            exit: alloc::vec![],
+        }];
+        pr.validate().unwrap();
+        let (mut e, cfg, mut k) = ready_engine(pr);
+        e.command(Command::StartBrew).unwrap();
+        let a = tick_at(&mut e, &cfg, &mut k, 2.0, cfg.brew_temp_c, 5.0, 0);
+        assert!(a.status.target_pressure_bar <= cfg.safety.max_pressure_bar - 0.5, "{}", a.status.target_pressure_bar);
+    }
+
+    // ---------------------------------------------------------------- missed ticks
+
+    #[test]
+    fn missed_cycles_count_latched_strokes_and_time() {
+        // Frames arrive every 3rd cycle (the loop late by 2 each time): every stroke of the gap
+        // is counted, the shot clock runs on real time, the counter says so.
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::flush(4.0));
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 93.0, 0.3, 0);
+        e.command(Command::StartBrew).unwrap();
+        let mut strokes = 0u32;
+        let mut prev_pump = false;
+        let start = k;
+        let missed0 = e.missed_cycles;
+        loop {
+            let a = e.tick(&frame(&cfg, k, 93.0, 0.3, 0));
+            if k > start {
+                // the previous decision ran for the whole gap
+                strokes += 3 * prev_pump as u32;
+            }
+            prev_pump = a.pump;
+            if a.status.state == EngineState::BrewDone {
+                break;
+            }
+            k += 3;
+            assert!(k - start < 3000);
+        }
+        let shot = e.last_shot().unwrap().1;
+        let per_stroke = pump::max_flow_ml_s(&cfg.pump, 0.3) / cfg.mains_hz;
+        assert!(strokes > 50);
+        assert!((shot.pumped_ml - strokes as f32 * per_stroke).abs() < per_stroke * 3.5, "{} vs {}", shot.pumped_ml, strokes as f32 * per_stroke);
+        // the 4 s flush took 4 s of crystal time, not 4 s of ticks
+        assert!((shot.duration_s - 4.0).abs() < 0.2, "{}", shot.duration_s);
+        let ticks = (k - start) / 3;
+        assert_eq!(e.missed_cycles - missed0, 2 * ticks);
+        assert_eq!(e.faults, 0, "short gaps are not a stall");
+    }
+
+    #[test]
+    fn missed_cycles_count_latched_heat() {
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        let mut a = tick_at(&mut e, &cfg, &mut k, 2.0, 25.0, 0.0, 0);
+        while !a.heater {
+            a = e.tick(&frame(&cfg, k, 25.0, 0.0, 0));
+            k += 1;
+        }
+        // the heater bit went out on; the loop is 20 cycles late
+        let e0 = e.heater_energy_j;
+        k += 19;
+        e.tick(&frame(&cfg, k, 25.0, 0.0, 0));
+        let got = e.heater_energy_j - e0;
+        // 19 latched cycles at full power plus this tick's own decision
+        let want = (19.0 + e.heater_duty) * cfg.heater_power_w / cfg.mains_hz;
+        assert!((got as f32 - want).abs() < 1.0, "{got} vs {want}");
+        assert_eq!(e.faults, 0);
+    }
+
+    #[test]
+    fn long_gap_or_backwards_cycle_is_a_stall() {
+        let cfg = EngineConfig::default();
+        // 40 cycles (0.67 s) with nothing watching: heater off until someone clears it
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 25.0, 0.0, 0);
+        k += 40;
+        let a = e.tick(&frame(&cfg, k, 25.0, 0.0, 0));
+        assert_ne!(a.status.faults & fault::CONTROL_STALL, 0);
+        assert!(!a.heater && !a.pump && !a.valve);
+        assert_eq!(a.status.missed_cycles, 40);
+        k += 1;
+        let a = tick_at(&mut e, &cfg, &mut k, 1.0, 25.0, 0.0, 0);
+        assert_ne!(a.status.faults & fault::CONTROL_STALL, 0, "the stall must latch");
+        e.command(Command::ClearFaults).unwrap();
+        let a = tick_at(&mut e, &cfg, &mut k, 0.5, 25.0, 0.0, 0);
+        assert_eq!(a.status.faults, 0);
+        assert!(a.heater);
+        // a cycle count going backwards: flagged, no panic, time keeps moving forward
+        let t_before = e.t;
+        let a = e.tick(&frame(&cfg, k - 100, 25.0, 0.0, 0));
+        assert_ne!(a.status.faults & fault::CONTROL_STALL, 0);
+        assert_eq!(a.status.frame_anomalies, 1);
+        assert!(e.t > t_before);
+        assert!(!a.heater);
+    }
+
+    #[test]
+    fn duplicate_frame_is_answered_once() {
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::flush(4.0));
+        let mut k = 0;
+        tick_at(&mut e, &cfg, &mut k, 2.0, 93.0, 0.3, 0);
+        e.command(Command::StartBrew).unwrap();
+        tick_at(&mut e, &cfg, &mut k, 1.0, 93.0, 0.3, 0);
+        let f = frame(&cfg, k, 93.0, 0.3, 0);
+        let a = e.tick(&f);
+        let pumped = e.brew.as_ref().unwrap().pumped_ml;
+        let t = e.t;
+        let b = e.tick(&f);
+        assert_eq!((a.heater, a.pump, a.valve, a.cycle), (b.heater, b.pump, b.valve, b.cycle));
+        assert_eq!(e.brew.as_ref().unwrap().pumped_ml, pumped);
+        assert_eq!(e.t, t);
+        assert_eq!(b.status.frame_anomalies, 1);
+        assert_eq!(e.faults, 0);
+    }
+
+    #[test]
+    fn cycle_counter_wraps_without_a_fault() {
+        let cfg = EngineConfig::default();
+        let mut e = awake(cfg.clone(), Profile::classic_9bar());
+        let start = u32::MAX - 300;
+        for i in 0..600u32 {
+            let mut f = frame(&cfg, i, 93.0, 0.0, 0);
+            f.cycle = start.wrapping_add(i);
+            f.t_us += 1_000_000_000; // crystal time keeps counting up
+            e.tick(&f);
+        }
+        assert_eq!(e.faults, 0);
+        assert_eq!((e.missed_cycles, e.frame_anomalies), (0, 0));
     }
 }

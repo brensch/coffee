@@ -13,7 +13,7 @@ coffee-api = { path = "../../crates/coffee-api" }
 coffee-node = { path = "../../crates/coffee-node" }
 esp-hal = { version = "1.2", features = ["unstable", "esp32c6"] }
 esp-bootloader-esp-idf = { version = "0.6", features = ["esp32c6"] }
-esp-backtrace = { version = "0.20", features = ["panic-handler", "println", "esp32c6"] }
+esp-backtrace = { version = "0.20", features = ["panic-handler", "println", "esp32c6", "custom-pre-backtrace"] }
 esp-println = { version = "0.18", features = ["esp32c6"] }
 esp-alloc = { version = "0.11", features = ["esp32c6"] }
 embedded-hal = "1.0"
@@ -51,3 +51,7 @@ debug = 2
 
 [profile.dev]
 opt-level = "s"
+
+# Standalone (excluded from the root workspace); also stops cargo walking up
+# into an enclosing checkout when this repo is a nested git worktree.
+[workspace]

@@ -23,6 +23,8 @@ engine_arg "--profile"
 engine_arg "{profile}"
 engine_arg "--profile-library"
 engine_arg "/nonexistent"
+# v50: the always-on controller boots into standby; the rocker turns it on
+at 100ms: power on
 when engine.state == ready for 3s as go: brew on
 when engine.state == brew_done from go as done: brew off
 expect eventually engine.state == brew_done from go

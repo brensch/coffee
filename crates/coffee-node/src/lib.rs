@@ -107,20 +107,67 @@ pub struct HttpResponse {
 /// request never holds up the control loop.
 pub enum PreparedHttp {
     Done(HttpResponse),
-    History(history::HistoryColumns),
+    /// Raw history rows: encode with `HistorySnapshot::json` (streamed) or `finish`.
+    History(history::HistorySnapshot),
     Shots(Vec<ShotMeta>),
     Shot(Shot),
     Profiles(Vec<Profile>),
+    /// The reply needs a value that only storage has. `prepare_http` never reads storage
+    /// itself (on the firmware a flash read must not run in the control loop): the caller
+    /// reads `key` where reading is allowed and repeats the request through
+    /// `Node::prepare_http_with` with the [`Loaded`] value. `handle_http` does this inline.
+    Load { key: String },
+}
+
+/// A storage value read on behalf of a request (see [`PreparedHttp::Load`]).
+pub struct Loaded {
+    pub key: String,
+    /// `None`: no such key.
+    pub data: Option<Vec<u8>>,
 }
 
 impl PreparedHttp {
     pub fn finish(self) -> HttpResponse {
         match self {
             PreparedHttp::Done(r) => r,
-            PreparedHttp::History(h) => json(200, &h),
+            PreparedHttp::History(h) => HttpResponse { status: 200, body: h.to_json() },
             PreparedHttp::Shots(v) => json(200, &v),
             PreparedHttp::Shot(s) => json(200, &s),
             PreparedHttp::Profiles(v) => json(200, &v),
+            PreparedHttp::Load { .. } => json(500, &Ack::err("storage read not resolved")),
+        }
+    }
+}
+
+/// Profiles a user can save to storage (built-ins and imported libraries don't count).
+pub const MAX_USER_PROFILES: usize = 32;
+/// Largest profile accepted, as JSON (the biggest community profile is ~4.6 KB).
+pub const MAX_PROFILE_JSON: usize = 8 * 1024;
+/// All saved profiles together, as JSON: bounds the RAM the library takes, and its flash.
+pub const MAX_USER_PROFILE_BYTES: usize = 64 * 1024;
+
+/// Where a shot is.
+enum FoundShot {
+    Found(Shot),
+    Missing,
+    /// Only storage has it: the caller must read this key.
+    NeedLoad(String),
+}
+
+/// Why a profile wasn't saved.
+enum SaveError {
+    /// Over the library caps (count or bytes): HTTP 409.
+    Full(String),
+    /// The profile alone is over `MAX_PROFILE_JSON`: HTTP 413.
+    TooLarge(String),
+    /// Invalid profile or storage error: an `ok: false` ack.
+    Other(String),
+}
+
+impl SaveError {
+    fn into_string(self) -> String {
+        match self {
+            SaveError::Full(e) | SaveError::TooLarge(e) | SaveError::Other(e) => e,
         }
     }
 }
@@ -138,6 +185,8 @@ pub struct Node<S: Storage> {
     inputs: u8,
     events: Vec<ServerMsg>,
     last_telemetry_t: f64,
+    /// Saved profiles: storage key -> JSON size (for the library caps).
+    user_profiles: BTreeMap<String, usize>,
 }
 
 fn slug(s: &str) -> String {
@@ -159,10 +208,12 @@ impl<S: Storage> Node<S> {
             .iter()
             .filter_map(|s| serde_json::from_str(s).ok())
             .collect();
+        let mut user_profiles = BTreeMap::new();
         for key in storage.list(PREFIX_PROFILES) {
-            if let Some(p) = storage
-                .load(&key)
-                .and_then(|b| serde_json::from_slice::<Profile>(&b).ok())
+            let Some(b) = storage.load(&key) else { continue };
+            user_profiles.insert(key, b.len());
+            if let Some(p) = serde_json::from_slice::<Profile>(&b)
+                .ok()
                 .filter(|p| p.validate().is_ok())   // a corrupt or out-of-range stored profile is skipped
             {
                 library.retain(|q| q.name != p.name);
@@ -223,6 +274,7 @@ impl<S: Storage> Node<S> {
             inputs: 0,
             events: Vec::new(),
             last_telemetry_t: f64::NEG_INFINITY,
+            user_profiles,
         }
     }
 
@@ -351,12 +403,23 @@ impl<S: Storage> Node<S> {
 
     /// The entire HTTP API. Shells pass requests through verbatim.
     pub fn handle_http(&mut self, method: &str, path: &str, body: &[u8]) -> HttpResponse {
-        self.prepare_http(method, path, body).finish()
+        let mut r = self.prepare_http(method, path, body);
+        if let PreparedHttp::Load { key } = r {
+            let data = self.storage.load(&key);
+            r = self.prepare_http_with(method, path, body, Some(&Loaded { key, data }));
+        }
+        r.finish()
     }
 
     /// Like `handle_http`, but leaves the JSON encoding of large replies to
-    /// `PreparedHttp::finish`, to run after the caller releases the node.
+    /// `PreparedHttp::finish`, to run after the caller releases the node, and never reads
+    /// storage (see [`PreparedHttp::Load`]).
     pub fn prepare_http(&mut self, method: &str, path: &str, body: &[u8]) -> PreparedHttp {
+        self.prepare_http_with(method, path, body, None)
+    }
+
+    /// `prepare_http`, repeated with the storage value an earlier attempt asked for.
+    pub fn prepare_http_with(&mut self, method: &str, path: &str, body: &[u8], loaded: Option<&Loaded>) -> PreparedHttp {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let param = |name: &str| {
             query.split('&').find_map(|kv| {
@@ -370,11 +433,19 @@ impl<S: Storage> Node<S> {
                 let secs = param("seconds")
                     .and_then(|v| v.parse::<f64>().ok())
                     .unwrap_or(600.0);
-                return PreparedHttp::History(self.history.columns(secs));
+                return PreparedHttp::History(self.history.snapshot(secs));
             }
             ("GET", "/api/info") => json(200, &self.opts.info),
             ("GET", "/api/status") => json(200, &self.telemetry),
             ("POST", "/api/command") => match serde_json::from_slice::<Command>(body) {
+                Ok(Command::SetReferenceShot { id }) => match self.find_shot(id, loaded) {
+                    FoundShot::NeedLoad(key) => return PreparedHttp::Load { key },
+                    FoundShot::Missing => Self::ack(Err("no such shot")),
+                    FoundShot::Found(shot) => {
+                        let r = self.set_reference(shot);
+                        Self::ack(r)
+                    }
+                },
                 Ok(c) => {
                     let r = self.command(c);
                     Self::ack(r)
@@ -383,10 +454,12 @@ impl<S: Storage> Node<S> {
             },
             ("GET", "/api/profile") => json(200, &self.engine.profile),
             ("PUT", "/api/profile") => match serde_json::from_slice::<Profile>(body) {
-                Ok(p) => {
-                    let r = self.save_profile(p);
-                    Self::ack(r)
-                }
+                Ok(p) => match self.save_profile(p) {
+                    Ok(()) => Self::ack(Ok::<(), String>(())),
+                    Err(SaveError::Full(e)) => json(409, &Ack::err(e)),
+                    Err(SaveError::TooLarge(e)) => json(413, &Ack::err(e)),
+                    Err(SaveError::Other(e)) => Self::ack(Err(e)),
+                },
                 Err(e) => json(400, &Ack::err(format!("bad profile: {e}"))),
             },
             ("GET", "/api/profiles") => return PreparedHttp::Profiles(self.library.clone()),
@@ -414,10 +487,10 @@ impl<S: Storage> Node<S> {
             },
             ("GET", p) if p.starts_with("/api/shots/") => {
                 let id = p.trim_start_matches("/api/shots/").parse::<u32>().ok();
-                let found = id.and_then(|id| self.find_shot(id));
-                match found {
-                    Some(s) => return PreparedHttp::Shot(s),
-                    None => json(404, &Ack::err("no such shot")),
+                match id.map(|id| self.find_shot(id, loaded)) {
+                    Some(FoundShot::Found(s)) => return PreparedHttp::Shot(s),
+                    Some(FoundShot::NeedLoad(key)) => return PreparedHttp::Load { key },
+                    Some(FoundShot::Missing) | None => json(404, &Ack::err("no such shot")),
                 }
             }
             _ => json(404, &Ack::err("no such endpoint")),
@@ -465,25 +538,38 @@ impl<S: Storage> Node<S> {
                     None => Err("no such profile"),
                 }
             }
-            Command::SetReferenceShot { id } => return self.set_reference(id),
+            // (the HTTP API routes this one itself, without reading storage in prepare_http)
+            Command::SetReferenceShot { id } => {
+                let shot = match self.find_shot(id, None) {
+                    FoundShot::Found(s) => Some(s),
+                    FoundShot::Missing => None,
+                    FoundShot::NeedLoad(key) => self.storage.load(&key).and_then(|b| shotpack::decode(&b)),
+                };
+                return self.set_reference(shot.ok_or("no such shot")?);
+            }
             Command::Flush { seconds } => self.engine.command(EngCmd::Flush(seconds)),
         };
         r.map_err(String::from)
     }
 
-    fn find_shot(&mut self, id: u32) -> Option<Shot> {
-        self.shots
-            .iter()
-            .find(|s| s.0.id == id)
-            .and_then(|s| shotpack::decode(&s.1))
-            .or_else(|| {
-                let b = self.storage.load(&format!("{PREFIX_SHOTS}{id:05}.cshot"))?;
-                shotpack::decode(&b)
-            })
+    /// A shot from RAM, or from a value the caller read from storage for this request;
+    /// otherwise the key to read. Never touches storage itself.
+    fn find_shot(&self, id: u32, loaded: Option<&Loaded>) -> FoundShot {
+        if let Some(s) = self.shots.iter().find(|s| s.0.id == id) {
+            return shotpack::decode(&s.1).map_or(FoundShot::Missing, FoundShot::Found);
+        }
+        let key = format!("{PREFIX_SHOTS}{id:05}.cshot");
+        match loaded {
+            Some(l) if l.key == key => l
+                .data
+                .as_deref()
+                .and_then(shotpack::decode)
+                .map_or(FoundShot::Missing, FoundShot::Found),
+            _ => FoundShot::NeedLoad(key),
+        }
     }
 
-    fn set_reference(&mut self, id: u32) -> Result<(), String> {
-        let shot = self.find_shot(id).ok_or("no such shot")?;
+    fn set_reference(&mut self, shot: Shot) -> Result<(), String> {
         let r = shot
             .meta
             .mean_resistance
@@ -495,28 +581,54 @@ impl<S: Storage> Node<S> {
             .cloned()
             .ok_or("that shot's profile is no longer in the library")?;
         p.target_resistance = Some(r);
+        let (key, b) = self.check_room(&p).map_err(SaveError::into_string)?;
         if self.engine.profile.name == p.name {
             self.engine
                 .command(EngCmd::SetProfile(p.clone()))
                 .map_err(String::from)?;
         }
-        self.library.retain(|q| q.name != p.name);
-        self.library.push(p.clone());
-        let b = serde_json::to_vec(&p).map_err(|e| e.to_string())?;
-        self.storage
-            .save(&format!("{PREFIX_PROFILES}{}.json", slug(&p.name)), &b)
+        self.store_profile(p, key, &b)
     }
 
-    fn save_profile(&mut self, p: Profile) -> Result<(), String> {
+    /// The storage key and JSON for `p`, if the library has room for it (replacing a saved
+    /// profile under the same key counts only the difference).
+    fn check_room(&self, p: &Profile) -> Result<(String, Vec<u8>), SaveError> {
+        let b = serde_json::to_vec(p).map_err(|e| SaveError::Other(e.to_string()))?;
+        if b.len() > MAX_PROFILE_JSON {
+            return Err(SaveError::TooLarge(format!(
+                "profile is {} bytes of JSON; the limit is {MAX_PROFILE_JSON}",
+                b.len()
+            )));
+        }
+        let key = format!("{PREFIX_PROFILES}{}.json", slug(&p.name));
+        let old = self.user_profiles.get(&key).copied();
+        let count = self.user_profiles.len() + old.is_none() as usize;
+        let bytes = self.user_profiles.values().sum::<usize>() - old.unwrap_or(0) + b.len();
+        if count > MAX_USER_PROFILES || bytes > MAX_USER_PROFILE_BYTES {
+            return Err(SaveError::Full(format!(
+                "profile library full ({MAX_USER_PROFILES} saved profiles or {} KB): save over an existing one instead",
+                MAX_USER_PROFILE_BYTES / 1024
+            )));
+        }
+        Ok((key, b))
+    }
+
+    fn store_profile(&mut self, p: Profile, key: String, b: &[u8]) -> Result<(), String> {
+        self.library.retain(|q| q.name != p.name);
+        self.library.push(p);
+        self.storage.save(&key, b)?;
+        self.user_profiles.insert(key, b.len());
+        Ok(())
+    }
+
+    fn save_profile(&mut self, p: Profile) -> Result<(), SaveError> {
+        let (key, b) = self.check_room(&p)?;
         self.engine
             .command(EngCmd::SetProfile(p.clone()))
-            .map_err(String::from)?;
-        self.library.retain(|q| q.name != p.name);
-        self.library.push(p.clone());
-        let b = serde_json::to_vec(&p).map_err(|e| e.to_string())?;
-        self.storage
-            .save(&format!("{PREFIX_PROFILES}{}.json", slug(&p.name)), &b)?;
-        self.storage.save(KEY_ACTIVE, p.name.as_bytes())
+            .map_err(|e| SaveError::Other(e.into()))?;
+        let name = p.name.clone();
+        self.store_profile(p, key, &b).map_err(SaveError::Other)?;
+        self.storage.save(KEY_ACTIVE, name.as_bytes()).map_err(SaveError::Other)
     }
 }
 
@@ -716,5 +828,103 @@ mod tests {
         n.handle_http("POST", "/api/command", br#"{"cmd":"standby"}"#);
         n.tick(&frame(240, 93.0, 0));
         assert_eq!(n.engine.state(), coffee_io::EngineState::Standby);
+    }
+
+    /// Storage that counts reads, to prove `prepare_http` never touches it.
+    #[derive(Default)]
+    struct Counting(MemStorage, usize);
+
+    impl Storage for Counting {
+        fn load(&mut self, key: &str) -> Option<Vec<u8>> {
+            self.1 += 1;
+            self.0.load(key)
+        }
+        fn save(&mut self, key: &str, data: &[u8]) -> Result<(), String> {
+            self.0.save(key, data)
+        }
+        fn list(&mut self, prefix: &str) -> Vec<String> {
+            self.0.list(prefix)
+        }
+    }
+
+    #[test]
+    fn prepare_http_never_reads_storage() {
+        let opts = || NodeOptions {
+            info: Info { name: "t".into(), version: "0".into(), platform: "test".into(), emulated: true, lab_url: None },
+            max_shots: 0, // nothing in RAM: every shot is in storage
+            persist_shots: true,
+            history_capacity: 60,
+            history_hz: 5.0,
+        };
+        let mut st = Counting::default();
+        let shot = Shot {
+            meta: ShotMeta {
+                id: 7,
+                started_t: 0.0,
+                profile: "Classic 9 bar".into(),
+                duration_s: 25.0,
+                weight_g: Some(36.0),
+                pumped_ml: 50.0,
+                end: "manual".into(),
+                mean_resistance: Some(4.0),
+                peak_pressure_bar: 9.0,
+                advice: None,
+            },
+            phases: alloc::vec![],
+            samples: alloc::vec![],
+        };
+        st.save("shots/00007.cshot", &shotpack::encode(&shot)).unwrap();
+        let mut n = Node::new(st, opts());
+        n.storage.1 = 0;
+        // a missing id and a stored one: both ask for a read instead of doing it
+        for path in ["/api/shots/99999", "/api/shots/7"] {
+            match n.prepare_http("GET", path, b"") {
+                PreparedHttp::Load { key } => assert!(key.starts_with("shots/")),
+                _ => panic!("{path}: expected a Load"),
+            }
+        }
+        let set_ref = br#"{"cmd":"set_reference_shot","id":7}"#;
+        let PreparedHttp::Load { key } = n.prepare_http("POST", "/api/command", set_ref) else { panic!() };
+        assert_eq!(n.storage.1, 0, "prepare_http read storage");
+        // the second pass, with what the caller read
+        let data = n.storage.0.load(&key);
+        let r = n.prepare_http_with("POST", "/api/command", set_ref, Some(&Loaded { key, data })).finish();
+        assert!(String::from_utf8(r.body).unwrap().contains("\"ok\":true"));
+        assert_eq!(n.library().iter().find(|p| p.name == "Classic 9 bar").unwrap().target_resistance, Some(4.0));
+        let r = n.prepare_http_with("GET", "/api/shots/99999", b"", Some(&Loaded { key: "shots/99999.cshot".into(), data: None }));
+        assert_eq!(r.finish().status, 404);
+        // handle_http resolves the read itself
+        assert_eq!(n.handle_http("GET", "/api/shots/7", b"").status, 200);
+        assert_eq!(n.handle_http("GET", "/api/shots/8", b"").status, 404);
+    }
+
+    #[test]
+    fn profile_library_is_capped() {
+        let mut n = node();
+        let base: Profile = serde_json::from_str(BUILTIN_PROFILES[0]).unwrap();
+        let put = |n: &mut Node<MemStorage>, name: &str| {
+            let mut p = base.clone();
+            p.name = name.into();
+            n.handle_http("PUT", "/api/profile", &serde_json::to_vec(&p).unwrap())
+        };
+        for i in 0..MAX_USER_PROFILES {
+            let r = put(&mut n, &format!("mine {i}"));
+            assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        }
+        let r = put(&mut n, "one too many");
+        assert_eq!(r.status, 409);
+        assert!(String::from_utf8(r.body).unwrap().contains("library full"));
+        assert!(!n.library().iter().any(|p| p.name == "one too many"));
+        // saving over an existing one still works
+        assert_eq!(put(&mut n, "mine 3").status, 200);
+        // a huge profile is refused on its own
+        let mut big = base.clone();
+        big.name = "x".repeat(MAX_PROFILE_JSON);
+        let r = n.handle_http("PUT", "/api/profile", &serde_json::to_vec(&big).unwrap());
+        assert_eq!(r.status, 413);
+        // the caps survive a restart (sizes come back from storage)
+        let st = core::mem::take(&mut n.storage);
+        let mut n2 = Node::new(st, NodeOptions { info: n.opts.info.clone(), max_shots: 10, persist_shots: true, history_capacity: 60, history_hz: 5.0 });
+        assert_eq!(put(&mut n2, "still too many").status, 409);
     }
 }
