@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/coffee-io",
+    "crates/coffee-lp",
     "crates/coffee-board",
     "crates/coffee-api",
     "crates/coffee-node",
@@ -12,8 +13,8 @@ members = [
     "crates/coffee-emu",
     "crates/coffee-cli",
 ]
-# The ESP32 firmware targets riscv32imac-unknown-none-elf and is built on its own.
-exclude = ["firmware/esp32", "ui"]
+# The ESP32 firmware (HP core) and its LP-core program target riscv32imac-unknown-none-elf and are built on their own.
+exclude = ["firmware/esp32", "firmware/lp", "ui"]
 
 [workspace.package]
 edition = "2024"
@@ -22,6 +23,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 coffee-io = { path = "crates/coffee-io" }
+coffee-lp = { path = "crates/coffee-lp" }
 coffee-board = { path = "crates/coffee-board" }
 coffee-api = { path = "crates/coffee-api" }
 coffee-node = { path = "crates/coffee-node" }

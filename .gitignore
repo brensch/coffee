@@ -3,6 +3,7 @@
 /ui/target
 /ui/dist
 /firmware/esp32/target
+/firmware/lp/target
 /profiles/imported
 /data
 

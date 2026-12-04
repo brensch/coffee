@@ -1,0 +1,11 @@
+[package]
+name = "coffee-lp"
+description = "Shared by the ESP32-C6's two cores: the low-power core's mailbox layout, its independent safety supervisor, and integer-only thermocouple maths. no_std, no alloc, no floats on the LP path, so it runs on the 20 MHz LP core, the HP firmware, the emulator and the host tests alike."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+coffee-io.workspace = true

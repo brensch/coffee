@@ -1,0 +1,21 @@
+[package]
+name = "coffee-lp-core"
+version = "0.1.0"
+edition = "2024"
+description = "The ESP32-C6 low-power core's program: reads the thermocouple and cold junction on LP I2C, publishes them to the HP core, and drives the ARM over-temperature cutout. Embedded in the HP firmware and started by it."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+coffee-lp = { path = "../../crates/coffee-lp" }
+esp-lp-hal = { version = "0.3", features = ["esp32c6"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 2
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"

@@ -296,6 +296,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "coffee-lp"
+version = "0.1.0"
+dependencies = [
+ "coffee-io",
+]
+
+[[package]]
 name = "coffee-node"
 version = "0.1.0"
 dependencies = [

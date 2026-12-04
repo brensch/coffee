@@ -1,0 +1,6 @@
+[build]
+target = "riscv32imac-unknown-none-elf"
+
+[target.riscv32imac-unknown-none-elf]
+# Our own script (not esp-lp-hal's link.x): it ends RAM below the mailbox at the top of LP RAM.
+rustflags = ["-C", "link-arg=-Tlink-coffee-lp.x"]
